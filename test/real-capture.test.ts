@@ -22,6 +22,7 @@ import {
   OPERATING_STATUS,
   TARGET_TEMP_WATER_VALUES,
   enumerate,
+  errorCodeFromBytes,
   tempFromCode,
 } from '../src/truma/conversions.js';
 import { encodeStatusBuffer } from '../src/truma/statusbuffer.js';
@@ -1043,5 +1044,77 @@ describe('real capture: the remaining AC modes', () => {
         .map(Number)
         .sort((a, b) => a - b),
     ).toEqual([0x00, 0x04, 0x05, 0x06, 0x07]);
+  });
+});
+
+/**
+ * A genuine fault, captured 2026-10-17: the water heating was left on hot with
+ * an empty boiler and the Combi shut down with an error.
+ *
+ * This is the one condition that could not be induced deliberately, and it
+ * validates a field that until now was pure inheritance - every previous
+ * capture read 00 00. The operator read `632H` off the panel while these bytes
+ * were on the wire, which is what makes the decode attested rather than
+ * assumed.
+ */
+describe('real capture: a genuine fault, error 632', () => {
+  const result = replay(parseCapture(fixture('real-error-632.lin')).events);
+
+  const statusBuffers = result.trumaEvents.filter(
+    (e): e is Extract<typeof e, { kind: 'status-buffer' }> =>
+      e.kind === 'status-buffer' && e.buffer.cid === COMMAND_STATUS.cid,
+  );
+
+  it('decodes the error the panel displayed', () => {
+    // Panel: 632H. The two bytes are 20 06, and the code is
+    // bytes[1] * 100 + bytes[0] = 6 * 100 + 32. The H is a subsystem letter
+    // the panel adds for heating; it is not in the buffer - unknown_13 reads
+    // 0x00 both in fault and in normal operation.
+    expect(statusBuffers.length).toBeGreaterThan(0);
+    for (const e of statusBuffers) {
+      const f = decodeFieldsToObject(COMMAND_STATUS, e.buffer.payload);
+      expect(Array.from(f.error_code as Uint8Array)).toEqual([0x20, 0x06]);
+      expect(errorCodeFromBytes(f.error_code as Uint8Array)).toBe(632);
+      expect(f.unknown_13).toBe(0x00);
+    }
+    expect(result.state.settings.errorCode).toBe(632);
+  });
+
+  it('reports the fault on the display frames too', () => {
+    const states = new Set<string>();
+    for (const e of result.trumaEvents) {
+      if (e.kind !== 'display' || e.id !== LIN_ID.DISPLAY_2) continue;
+      states.add(`${e.fields.heatingStatus2?.label}/${e.fields.cpPlusDisplayStatus?.code}`);
+    }
+    // heatingStatus2 0x05 'error' was in inetbox.py's table but had never been
+    // observed; 0x60 on the panel-status byte had not been recorded anywhere.
+    expect([...states].some((s) => s.startsWith('error/'))).toBe(true);
+    expect([...states].some((s) => s.endsWith(`/${0x60}`))).toBe(true);
+  });
+
+  it('shows the dry boiler heating up, which is what caused the fault', () => {
+    // An empty vessel has no water to carry the heat away, so the sensor runs
+    // far above anything seen in normal operation.
+    const temps = statusBuffers.map((e) => {
+      const f = decodeFieldsToObject(COMMAND_STATUS, e.buffer.payload);
+      return tempFromCode(f.current_temp_water as number);
+    });
+    expect(Math.max(...(temps as number[]))).toBeGreaterThan(40);
+  });
+
+  it('signals the fault through error_code, not operating_status', () => {
+    // inetbox.py lists 0x01 as 'warning'; this Combi never produced it, even
+    // while faulted. Anything watching for trouble must read error_code.
+    const statuses = new Set(
+      statusBuffers.map(
+        (e) => decodeFieldsToObject(COMMAND_STATUS, e.buffer.payload).operating_status as number,
+      ),
+    );
+    expect(statuses.has(0x01)).toBe(false);
+  });
+
+  it('decodes cleanly despite the fault', () => {
+    expect(result.stats.checksumBad).toBe(0);
+    expect(result.stats.transportProblems).toBe(0);
   });
 });

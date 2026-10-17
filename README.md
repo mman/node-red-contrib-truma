@@ -287,6 +287,18 @@ writable prefix.
   `0xB8` addressed to node `0x01`, which is neither us nor documented anywhere. A real capture
   confirms it: the CP Plus polls three identifiers — `17 46 40 03` at NAD `0x01`, `17 46 00 0c`
   at NAD `0x02`, and `17 46 00 1f` at NAD `0x03`, the iNet box.
+- **Error reporting is confirmed against a real fault.** A boiler left heating with no water in
+  it produced error bytes `20 06`, which decode as `bytes[1] × 100 + bytes[0]` = **632** — and
+  the panel displayed `632H` while those bytes were on the wire. Until then `error_code` had
+  read `00 00` in every capture and the formula was inherited untested.
+
+  The `H` is a subsystem letter the panel adds (heating); it is not in the buffer. The fault
+  also produced `heating_status_2` `0x05` "error", listed by inetbox.py but never before seen,
+  and a panel-status byte of `0x60` that nobody has recorded.
+
+  Worth knowing for anyone watching for trouble: the fault was signalled **only** through
+  `error_code`. `operating_status` never produced inetbox.py's `0x01` "warning".
+
 - **The registration handshake, captured.** Triggering `PR SET` makes the CP Plus enumerate
   every slave by identifier and then assign each one a node address with service `0xB0`,
   addressed to the **broadcast** NAD `0x7F` with the identifier in the payload selecting the
@@ -422,6 +434,8 @@ Honest list, because the undecoded bytes are passed through rather than hidden:
 - what bytes 0-1 of frame `0x17` measure, and the trailing bytes of `0x17`, `0x08` and `0x34`;
 - why the settings buffer is sent twice;
 - the layout of the energy timer buffer `0x40`/`0x41` beyond its schedule;
+- whether `operating_status` `0x06` really means "starting": it also persisted throughout a
+  fault, which fits repeated ignition attempts but is a shorter observation than the rest;
 - the seven bytes the timer's read form inserts before its schedule;
 - why the command counter advances in irregular steps;
 - bytes 6 and 7 of frame `0x20`; 3, 4, 6 and 7 of `0x21`; 4 to 7 of `0x22`;

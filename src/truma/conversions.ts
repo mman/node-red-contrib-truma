@@ -84,6 +84,13 @@ export function codeFor(
  * gas, electricity and mix. The operator describes the panel's burner icon as
  * blinking while heating is active regardless of the energy source, which is
  * what 0x07 corresponds to.
+ *
+ * One caveat on 0x06. It also persisted throughout a genuine fault, when the
+ * boiler was heated dry and the Combi reported error 632. That is consistent
+ * with 'starting' if the unit keeps retrying ignition, but it means the label
+ * rests on a shorter observation than the others. Note also that an error is
+ * signalled through error_code rather than here: the fault never produced
+ * inetbox.py's 0x01 'warning'.
  */
 export const OPERATING_STATUS: Readonly<Record<number, string>> = {
   0: 'off',
@@ -204,6 +211,10 @@ export const CP_PLUS_DISPLAY_STATUS: Readonly<Record<number, string>> = {
   0x20: 'standby, ac on',
   0x40: 'boiler off',
   0x50: 'boiler on',
+  // Observed while the Combi was faulted with an empty boiler. It sits one
+  // step above 'boiler on' in the same run of values, so 'boiler error' is the
+  // natural reading - but it is a reading, not an attested label.
+  0x60: 'boiler error (?)',
   0x70: 'fatal error',
   0xd0: 'error',
   0xf0: 'heating on',
