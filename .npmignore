@@ -1,0 +1,11 @@
+src/
+test/
+node_modules/
+tsconfig*.json
+eslint.config.mjs
+vitest.config.mts
+.prettierrc
+*.tgz
+tsconfig*.json
+.fixtures-build/
+test/

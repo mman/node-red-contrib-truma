@@ -1,0 +1,68 @@
+{
+  "name": "node-red-contrib-truma",
+  "version": "0.1.0",
+  "description": "Node-RED node that observes and controls a Truma Combi heater by speaking LIN bus to the CP Plus control panel, emulating a Truma iNet box. Built for Raspberry Pi.",
+  "keywords": [
+    "node-red",
+    "truma",
+    "combi",
+    "inet",
+    "lin",
+    "lin-bus",
+    "raspberry-pi",
+    "caravan",
+    "motorhome"
+  ],
+  "author": "Martin Man <mman@martinman.net>",
+  "license": "GPL-3.0-or-later",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mman/node-red-contrib-truma.git"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "main": "dist/truma-inetbox.js",
+  "files": [
+    "dist",
+    "examples",
+    "README.md",
+    "LICENSE"
+  ],
+  "node-red": {
+    "version": ">=3.0.0",
+    "nodes": {
+      "truma-inetbox": "dist/truma-inetbox.js"
+    }
+  },
+  "scripts": {
+    "build": "npm run clean && tsc -p tsconfig.build.json && copyfiles -u 1 src/*.html dist",
+    "clean": "rm -rf dist",
+    "prepare": "npm run build",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "lint": "eslint src test",
+    "format": "prettier --write .",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "fixtures": "tsc -p tsconfig.fixtures.json && node .fixtures-build/test/generate-fixtures.js"
+  },
+  "dependencies": {
+    "serialport": "^13.0.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.0.0",
+    "@types/node": "^22.0.0",
+    "@types/node-red": "^1.3.5",
+    "copyfiles": "^2.4.1",
+    "eslint": "^9.0.0",
+    "node-red": "^5.0.0",
+    "node-red-node-test-helper": "^0.3.6",
+    "prettier": "^3.3.0",
+    "typescript": "^5.6.0",
+    "typescript-eslint": "^8.0.0",
+    "vitest": "^5.0.0"
+  },
+  "bin": {
+    "truma-lin": "dist/cli.js"
+  }
+}
