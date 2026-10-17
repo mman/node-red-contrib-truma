@@ -287,6 +287,17 @@ writable prefix.
   `0xB8` addressed to node `0x01`, which is neither us nor documented anywhere. A real capture
   confirms it: the CP Plus polls three identifiers — `17 46 40 03` at NAD `0x01`, `17 46 00 0c`
   at NAD `0x02`, and `17 46 00 1f` at NAD `0x03`, the iNet box.
+- **The registration handshake, captured.** Triggering `PR SET` makes the CP Plus enumerate
+  every slave by identifier and then assign each one a node address with service `0xB0`,
+  addressed to the **broadcast** NAD `0x7F` with the identifier in the payload selecting the
+  device. On this bus: `17 46 40 03` → `0x01`, `17 46 00 0C` → `0x02`, `17 46 00 1F` → `0x03`
+  (the iNet box).
+
+  Crucially, read-by-identifier has **several selectors**, not one. The CP Plus asks the box for
+  pages `0x00`, `0x20`, `0x22` and `0x23`, each with a different answer. Anything impersonating
+  the box has to answer all of them, which is the sort of detail that would make a first attempt
+  fail for no visible reason.
+
 - **Air conditioning is decoded, and no prior project covers it at all.** It appears in three
   places, which all agree:
 
@@ -296,8 +307,10 @@ writable prefix.
   | frame `0x08` | `<setpoint16> <fan> <mode> 00 00 7b ff`, sent only when something changes         |
   | cid `0x34`   | `<mode> 00 <fan> 01 <setpoint16> 00 00 00 00 <water16>`, uploaded by the iNet box |
 
-  Mode is `0x00` off, `0x04` vent, `0x05` cool. Fan speed is `0x70` off, `0x71` low, `0x72` mid,
-  `0x73` high, `0x74` **night** — four speeds, not three.
+  Mode runs sequentially in the panel's menu order: `0x00` off, `0x04` vent, `0x05` cool,
+  `0x06` hot, `0x07` auto. Fan speed is `0x70` off, `0x71` low, `0x72` mid, `0x73` high,
+  `0x74` **night** — four speeds, not three. Vent and cool are directly attested by SMS; hot and
+  auto are inferred from the sequence and a menu walk, so they are a shade less certain.
 
   This came from eight SMS commands driving the unit through vent at three speeds and cool at
   22 °C at four, which varies mode and fan independently; a single observation of "cooling"

@@ -28,11 +28,22 @@
 import { LIN_ID } from '../lin/pid.js';
 import { enumerate, tempFromCode, type Enumerated } from './conversions.js';
 
-/** What the air conditioner is doing. */
+/**
+ * What the air conditioner is doing.
+ *
+ * The panel offers four modes - vent, cool, hot and auto - and the codes run
+ * sequentially from 0x04 in that order. `vent` and `cool` are directly
+ * attested: an SMS naming each produced the corresponding byte. `hot` and
+ * `auto` are inferred from the sequence and from a capture in which the
+ * operator stepped through the menu, so they are a shade less certain than the
+ * first two; setting one of them on its own would settle it.
+ */
 export const AC_MODE: Readonly<Record<number, string>> = {
   0x00: 'off',
   0x04: 'vent',
   0x05: 'cool',
+  0x06: 'hot',
+  0x07: 'auto',
 };
 
 /**

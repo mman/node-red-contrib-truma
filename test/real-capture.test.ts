@@ -26,7 +26,8 @@ import {
 } from '../src/truma/conversions.js';
 import { encodeStatusBuffer } from '../src/truma/statusbuffer.js';
 import { segment } from '../src/lin/transport.js';
-import { TRUMA_IDENTIFIER, TRUMA_NAD } from '../src/truma/decoder.js';
+import { SID, TRUMA_IDENTIFIER, TRUMA_NAD } from '../src/truma/decoder.js';
+import { AC_MODE } from '../src/truma/ac.js';
 import { randomChunks } from './helpers.js';
 import { fixture } from './helpers.js';
 
@@ -962,5 +963,85 @@ describe('real capture: every declared layout matches reality', () => {
       );
       expect(commandMatchFor(cid), `cid 0x${cid.toString(16)}`).toBeUndefined();
     }
+  });
+});
+
+/**
+ * The PR SET registration handshake, captured on 2026-10-17 with the genuine
+ * iNet box still on the bus.
+ *
+ * This is the one exchange that becomes unavailable the moment the box is
+ * unplugged, and it is precisely what anything impersonating it has to
+ * reproduce. It had never appeared in any capture: in steady state the CP Plus
+ * only sends NAD 0x03 heartbeats and upload requests.
+ */
+describe('real capture: the PR SET registration handshake', () => {
+  const result = replay(parseCapture(fixture('real-prset-registration.lin')).events);
+
+  const services = result.trumaEvents.filter(
+    (e): e is Extract<typeof e, { kind: 'service' }> => e.kind === 'service',
+  );
+
+  it('enumerates all three slaves and assigns each a node address', () => {
+    const assigns = services.filter((e) => e.sid === SID.ASSIGN_NAD);
+    // Payload is the four-byte identifier followed by the address to take.
+    const assigned = assigns.map(
+      (e) => `${Buffer.from(e.payload.subarray(0, 4)).toString('hex')}->${e.payload[4]}`,
+    );
+    expect(assigned).toEqual(expect.arrayContaining(['17464003->1', '1746001f->3', '1746000c->2']));
+  });
+
+  it('addresses the assignment to the broadcast node address', () => {
+    // The identifier in the payload selects the device, not the NAD field, so
+    // a slave must answer a broadcast it recognises itself in.
+    for (const e of services.filter((s) => s.sid === SID.ASSIGN_NAD)) {
+      expect(e.nad).toBe(0x7f);
+    }
+  });
+
+  it('asks the iNet box for several identifier pages, not just one', () => {
+    // Answering only the selector we already knew about would leave the CP
+    // Plus waiting on the others. This is the detail that would have made a
+    // first attempt at impersonation fail for no obvious reason.
+    const selectors = new Set(
+      services.filter((e) => e.sid === SID.READ_BY_IDENTIFIER && e.forUs).map((e) => e.payload[0]),
+    );
+    expect(selectors.size).toBeGreaterThan(1);
+    expect(selectors).toContain(0x00);
+  });
+
+  it('decodes cleanly', () => {
+    expect(result.stats.checksumBad).toBe(0);
+    expect(result.stats.transportProblems).toBe(0);
+  });
+});
+
+/**
+ * The remaining two air-conditioning modes. The panel offers vent, cool, hot
+ * and auto; vent and cool were already attested by SMS, and these are the
+ * other two.
+ */
+describe('real capture: the remaining AC modes', () => {
+  const result = replay(parseCapture(fixture('real-ac-modes.lin')).events);
+
+  it('observes modes 0x06 and 0x07, and names every mode it sees', () => {
+    const modes = new Map<number, string>();
+    for (const e of result.trumaEvents) {
+      if (e.kind !== 'ac') continue;
+      modes.set(e.fields.mode.code, e.fields.mode.label);
+      expect(e.fields.mode.known, `mode 0x${e.fields.mode.code.toString(16)}`).toBe(true);
+    }
+    expect([...modes.keys()].sort()).toEqual(expect.arrayContaining([0x00, 0x04, 0x06, 0x07]));
+    expect(modes.get(0x06)).toBe('hot');
+    expect(modes.get(0x07)).toBe('auto');
+  });
+
+  it('runs the modes sequentially from vent, which is why the order is readable', () => {
+    // vent 0x04, cool 0x05, hot 0x06, auto 0x07 - the panel's menu order.
+    expect(
+      Object.keys(AC_MODE)
+        .map(Number)
+        .sort((a, b) => a - b),
+    ).toEqual([0x00, 0x04, 0x05, 0x06, 0x07]);
   });
 });
