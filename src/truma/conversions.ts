@@ -74,11 +74,25 @@ export function codeFor(
   return undefined;
 }
 
+/**
+ * Operating status. The first four codes are inetbox.py's; the last three were
+ * observed on a real Combi 4, which never reported any of inetbox.py's.
+ *
+ * The readings are from behaviour rather than documentation: 0x02 appears
+ * whenever everything is switched off, 0x06 for a few seconds immediately
+ * after heating is enabled, and 0x07 for as long as it runs - identically for
+ * gas, electricity and mix. The operator describes the panel's burner icon as
+ * blinking while heating is active regardless of the energy source, which is
+ * what 0x07 corresponds to.
+ */
 export const OPERATING_STATUS: Readonly<Record<number, string>> = {
   0: 'off',
   1: 'warning',
+  2: 'standby',
   4: 'starting',
   5: 'on',
+  6: 'starting',
+  7: 'heating',
 };
 
 /**

@@ -2,9 +2,18 @@ import { describe, expect, it } from 'vitest';
 import { parseCapture } from '../src/capture/format.js';
 import { replay } from '../src/replay.js';
 import { LIN_ID } from '../src/lin/pid.js';
-import { COMMAND_STATUS, COMMAND_TIME, decodeFieldsToObject } from '../src/truma/fields.js';
 import {
+  COMMAND_AC,
+  COMMAND_ENERGY,
+  COMMAND_STATUS,
+  COMMAND_TIME,
+  decodeFieldsToObject,
+} from '../src/truma/fields.js';
+import {
+  EL_POWER_LEVELS,
+  ENERGY_MIX,
   HEATING_MODE,
+  OPERATING_STATUS,
   TARGET_TEMP_WATER_VALUES,
   enumerate,
   tempFromCode,
@@ -360,9 +369,9 @@ describe('real capture: the control path, driven by SMS', () => {
 
   it('uses two command ids that inetbox.py does not know', () => {
     // Neither 0x34 nor 0x36 is in inetbox.py, which knows 0x33, 0x3D and 0x15.
-    // 0x34 has since been decoded as the air-conditioning buffer; 0x36 has not,
-    // so it still reports an unknown layout rather than being forced into a
-    // guess. Both carry the water setpoint, at different offsets.
+    // Both have since been decoded - 0x34 as air conditioning plus the energy
+    // selection, 0x36 as the energy buffer. Both carry the water setpoint, at
+    // different offsets.
     for (const cid of [0x34, 0x36]) {
       const found = uploadsIn('real-sms-upload-high-60').filter((e) => e.buffer.cid === cid);
       expect(found).toHaveLength(1);
@@ -371,10 +380,7 @@ describe('real capture: the control path, driven by SMS', () => {
     }
     const uploads = uploadsIn('real-sms-upload-high-60');
     expect(uploads.find((e) => e.buffer.cid === 0x34)!.buffer.spec?.name).toBe('air conditioning');
-    expect(
-      uploads.find((e) => e.buffer.cid === 0x36)!.buffer.spec,
-      'cid 0x36 is still undecoded',
-    ).toBeUndefined();
+    expect(uploads.find((e) => e.buffer.cid === 0x36)!.buffer.spec?.name).toBe('energy');
   });
 
   it('uploads a write-form buffer carrying exactly what the SMS asked for', () => {
@@ -574,5 +580,130 @@ describe('real capture: the three heating fan levels', () => {
   it('decodes cleanly', () => {
     expect(result.stats.checksumBad).toBe(0);
     expect(result.stats.transportProblems).toBe(0);
+  });
+});
+
+/**
+ * Electric and mixed heating, set over Bluetooth on 2026-10-17 with the van on
+ * shore power.
+ *
+ * This is the capture that completes the write path. Every earlier recording
+ * ran on gas at 0 W, so `el_power_level` was always zero - and a mirrored field
+ * that is always zero is indistinguishable from one that is not mirrored at
+ * all. At 900 W and 1800 W the mirrors finally become observable.
+ *
+ * It also decoded the last two unknown command ids. The panel shows the energy
+ * source as a gas bottle, one flash (900 W), two flashes (1800 W), or a bottle
+ * combined with one or two flashes for the two mix levels; the bytes below move
+ * exactly in step with that.
+ */
+describe('real capture: electric and mixed energy', () => {
+  const result = replay(parseCapture(fixture('real-electric-mix.lin')).events);
+
+  const uploads = (cid: number) =>
+    result.trumaEvents.filter(
+      (e): e is Extract<typeof e, { kind: 'status-buffer' }> =>
+        e.kind === 'status-buffer' && e.direction === 'from-inetbox' && e.buffer.cid === cid,
+    );
+
+  it('observes every energy mix and both electric power levels', () => {
+    const combos = new Set<string>();
+    for (const e of result.trumaEvents) {
+      if (e.kind !== 'status-buffer' || e.buffer.cid !== COMMAND_STATUS.cid) continue;
+      const f = decodeFieldsToObject(COMMAND_STATUS, e.buffer.payload);
+      combos.add(`${f.energy_mix}/${f.el_power_level}`);
+    }
+    // gas, electricity and mix; 0, 900 and 1800 W. The two mix combinations
+    // are what the panel calls mix 1 and mix 2.
+    expect(combos).toContain('1/0'); // gas
+    expect(combos).toContain('2/900'); // electricity, one flash
+    expect(combos).toContain('2/1800'); // electricity, two flashes
+    expect(combos).toContain('3/900'); // mix 1
+    expect(combos).toContain('3/1800'); // mix 2
+    for (const combo of combos) {
+      const [mix, power] = combo.split('/').map(Number);
+      expect(enumerate(ENERGY_MIX, mix!).known).toBe(true);
+      expect(EL_POWER_LEVELS).toContain(power!);
+    }
+  });
+
+  it('confirms that el_power_level really is mirrored on a real write', () => {
+    // The decisive check for the encoder. Our segment/encode path fills both
+    // 0x04 and 0x08; if the box filled only one, every buffer we produced
+    // would differ from a genuine one in a way no earlier capture could show.
+    const seen = uploads(COMMAND_STATUS.cidWrite).map((e) => e.buffer.payload);
+    expect(seen.length).toBeGreaterThan(5);
+    let nonZero = 0;
+    for (const payload of seen) {
+      const at04 = payload[0x04]! | (payload[0x05]! << 8);
+      const at08 = payload[0x08]! | (payload[0x09]! << 8);
+      expect(at08, 'the mirror must match the primary').toBe(at04);
+      if (at04 !== 0) nonZero += 1;
+    }
+    expect(
+      nonZero,
+      'and it must have been non-zero somewhere, or this proves nothing',
+    ).toBeGreaterThan(3);
+  });
+
+  it('decodes command id 0x36 as the energy buffer', () => {
+    // Previously an unknown layout. Its two substantive fields are mirrored
+    // the same way the status buffer mirrors them.
+    const seen = uploads(COMMAND_ENERGY.cidWrite);
+    expect(seen.length).toBeGreaterThan(3);
+    const combos = new Set<string>();
+    for (const e of seen) {
+      const f = decodeFieldsToObject(COMMAND_ENERGY, e.buffer.payload);
+      expect(enumerate(ENERGY_MIX, f.energy_mix as number).known).toBe(true);
+      expect(EL_POWER_LEVELS).toContain(f.el_power_level as number);
+      combos.add(`${f.energy_mix}/${f.el_power_level}`);
+      // Mirrors agree, which is what decodeFields reports via mirrorMismatch.
+      expect(e.buffer.payload[0x00]).toBe(e.buffer.payload[0x02]);
+      expect(e.buffer.payload[0x06]).toBe(e.buffer.payload[0x0a]);
+      expect(e.buffer.payload[0x07]).toBe(e.buffer.payload[0x0b]);
+    }
+    expect(combos.size).toBeGreaterThan(2);
+  });
+
+  it('carries the energy selection in the air-conditioning buffer too', () => {
+    // 0x34 is the one buffer sent for every kind of change, and three of its
+    // bytes that were previously unknown turn out to be the energy mix, the
+    // electric power and the water setpoint.
+    const seen = uploads(COMMAND_AC.cidWrite);
+    expect(seen.length).toBeGreaterThan(0);
+    for (const e of seen) {
+      const f = decodeFieldsToObject(COMMAND_AC, e.buffer.payload);
+      expect(enumerate(ENERGY_MIX, f.energy_mix as number).known).toBe(true);
+      expect(EL_POWER_LEVELS).toContain(f.el_power_level as number);
+    }
+    expect(
+      seen.some(
+        (e) => (decodeFieldsToObject(COMMAND_AC, e.buffer.payload).el_power_level as number) > 0,
+      ),
+    ).toBe(true);
+  });
+
+  it('reports the burner running, whatever the energy source', () => {
+    // The operator describes the panel's burner icon as blinking while heating
+    // is active regardless of source. operating_status behaves the same way:
+    // it reaches 0x07 and stays there across gas, electricity and mix.
+    const statuses: string[] = [];
+    for (const e of result.trumaEvents) {
+      if (e.kind !== 'status-buffer' || e.buffer.cid !== COMMAND_STATUS.cid) continue;
+      const code = decodeFieldsToObject(COMMAND_STATUS, e.buffer.payload)
+        .operating_status as number;
+      const label = enumerate(OPERATING_STATUS, code).label;
+      if (statuses.at(-1) !== label) statuses.push(label);
+    }
+    // The window closes while the heater is still running, so the return to
+    // standby falls outside it.
+    expect(statuses).toEqual(['standby', 'starting', 'heating']);
+  });
+
+  it('decodes cleanly, with no unknown enum codes anywhere', () => {
+    expect(result.stats.checksumBad).toBe(0);
+    expect(result.stats.transportProblems).toBe(0);
+    expect(result.state.settings.energyMix?.known).toBe(true);
+    expect(result.state.settings.operatingStatus?.known).toBe(true);
   });
 });

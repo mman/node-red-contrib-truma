@@ -305,6 +305,26 @@ writable prefix.
   the value drifts and sits a degree or two below the cabin temperature, so probably the unit's
   own sensor.
 
+- **The iNet box uploads three different buffers, and all three are now decoded.** A heating or
+  water change produces `0x36`, `0x32`, `0x32` again, then `0x34`; an air-conditioning change
+  produces only `0x34`.
+
+  | cid    | Carries                                                                              |
+  | ------ | ------------------------------------------------------------------------------------ |
+  | `0x32` | the settings: room and water setpoints, fan level, energy mix, electric power        |
+  | `0x34` | air conditioning, plus the energy mix, electric power and water setpoint             |
+  | `0x36` | the energy selection: mix and electric power, both mirrored, plus the water setpoint |
+
+- **`el_power_level` really is mirrored**, at `0x04` and `0x08`. Every capture before shore power
+  ran on gas at 0 W, where a mirror that is always zero is indistinguishable from no mirror at
+  all. At 900 W and 1800 W both offsets carry the value, which is what makes the encoder's
+  behaviour correct rather than merely untested.
+
+- **`operating_status` reads `0x02` standby, `0x06` starting, `0x07` heating** on this unit, for
+  gas, electricity and mix alike — none of which are inetbox.py's `0`, `1`, `4`, `5`. The panel's
+  burner icon blinks whenever heating is active regardless of source, which is what `0x07`
+  corresponds to.
+
 - **The water setpoints are confirmed, 200 °C included.** The panel offers water as eco / hot /
   boost rather than as a temperature, and those map to 40, 60 and 200 °C. 200 is obviously not a
   temperature the boiler reaches; it is simply the code for boost, and it was verified on a real
@@ -353,11 +373,8 @@ rather than assume it increments by one.
 Honest list, because the undecoded bytes are passed through rather than hidden:
 
 - what bytes 0-1 of frame `0x17` measure, and the trailing bytes of `0x17`, `0x08` and `0x34`;
-- the layout of command id `0x36`, which the iNet box uploads alongside every settings change,
-  and why the settings buffer is sent twice;
+- why the settings buffer is sent twice;
 - why the command counter advances in irregular steps;
-- what `operating_status` `0x02`, `0x06` and `0x07` actually mean, and whether heating mode
-  `0x0B` is the panel's "high";
 - bytes 6 and 7 of frame `0x20`; 3, 4, 6 and 7 of `0x21`; 4 to 7 of `0x22`;
 - `unknown_03` and `unknown_13` in the status command;
 - most of the timer command, which has eighteen bytes nobody has identified;
@@ -379,7 +396,8 @@ conditioning being set to cool at 23 °C. The `real-sms-upload-*.lin` ones captu
 path: a setting changed remotely by SMS, and the four buffers the box uploads in response.
 `real-water-levels.lin` and `real-fan-levels.lin` step the water and the heating fan through all
 three of their levels, and `real-ac-vent-speeds.lin` / `real-ac-cool-speeds.lin` drive the air
-conditioning through vent and cool at every fan speed. `real-ac-on-23.lin` also contains a genuine single-bit
+conditioning through vent and cool at every fan speed, and `real-electric-mix.lin` runs the
+heater on shore power through gas, electricity and mix at both power levels. `real-ac-on-23.lin` also contains a genuine single-bit
 corruption — one frame in roughly nine thousand failed its checksum — which the framer reports
 and then carries straight on from.
 

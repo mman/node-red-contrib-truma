@@ -125,12 +125,15 @@ export const COMMAND_TIMER: CommandSpec = {
 };
 
 /**
- * Air conditioning, uploaded by the iNet box alongside a settings change.
+ * Air conditioning, plus the energy selection, uploaded by the iNet box
+ * alongside any settings change. The one buffer that appears for every kind of
+ * change, heating or cooling.
  *
- * Worked out from a capture in which the operator drove the unit through vent
- * and cool at four fan speeds by SMS; every byte below was observed changing in
- * step with the command given. Only the twelve-byte write form has ever been
- * seen, so the read length is the same.
+ * Worked out from two captures: one driving the air conditioner through vent
+ * and cool at four fan speeds, another stepping the heater through gas,
+ * electricity and mix at both power levels. Every named byte was observed
+ * moving in step with the command given, across fourteen buffers. Only the
+ * twelve-byte write form has ever been seen, so the read length is the same.
  */
 export const COMMAND_AC: CommandSpec = {
   cid: 0x35,
@@ -142,15 +145,38 @@ export const COMMAND_AC: CommandSpec = {
     { name: 'ac_mode', offset: 0x00, type: 'u8' },
     { name: 'ac_unknown_01', offset: 0x01, type: 'u8', unknown: true },
     { name: 'ac_fan_speed', offset: 0x02, type: 'u8' },
-    { name: 'ac_unknown_03', offset: 0x03, type: 'u8', unknown: true },
+    { name: 'energy_mix', offset: 0x03, type: 'u8' },
     { name: 'ac_target_temp', offset: 0x04, type: 'u16' },
     { name: 'ac_unknown_06', offset: 0x06, type: 'u8', unknown: true },
     { name: 'ac_unknown_07', offset: 0x07, type: 'u8', unknown: true },
-    { name: 'ac_unknown_08', offset: 0x08, type: 'u8', unknown: true },
-    { name: 'ac_unknown_09', offset: 0x09, type: 'u8', unknown: true },
-    // Tracked the water setpoint exactly across four observations, which is why
-    // it is named rather than left unknown - but four is not many.
+    { name: 'el_power_level', offset: 0x08, type: 'u16' },
     { name: 'target_temp_water', offset: 0x0a, type: 'u16' },
+  ],
+};
+
+/**
+ * The energy selection: which fuel, at what electric power, and the water
+ * setpoint alongside it. Uploaded by the iNet box for heating and water
+ * changes, but never for an air-conditioning change.
+ *
+ * Both of its substantive fields are mirrored, the same way the status buffer
+ * mirrors them. Confirmed across nine buffers spanning gas, electricity and
+ * mix at 0, 900 and 1800 W.
+ */
+export const COMMAND_ENERGY: CommandSpec = {
+  cid: 0x37,
+  cidWrite: 0x36,
+  name: 'energy',
+  readLen: 0x0c,
+  writeLen: 0x0c,
+  fields: [
+    { name: 'energy_mix', offset: 0x00, type: 'u8', mirrors: [0x02] },
+    { name: 'energy_unknown_01', offset: 0x01, type: 'u8', unknown: true },
+    { name: 'energy_unknown_03', offset: 0x03, type: 'u8', unknown: true },
+    { name: 'energy_unknown_04', offset: 0x04, type: 'u8', unknown: true },
+    { name: 'energy_unknown_05', offset: 0x05, type: 'u8', unknown: true },
+    { name: 'el_power_level', offset: 0x06, type: 'u16', mirrors: [0x0a] },
+    { name: 'target_temp_water', offset: 0x08, type: 'u16' },
   ],
 };
 
@@ -184,6 +210,7 @@ export const CID_COMMAND_COUNTER_ONLY = 0x0d;
 export const COMMANDS: Readonly<Record<number, CommandSpec>> = {
   [COMMAND_STATUS.cid]: COMMAND_STATUS,
   [COMMAND_AC.cid]: COMMAND_AC,
+  [COMMAND_ENERGY.cid]: COMMAND_ENERGY,
   [COMMAND_TIMER.cid]: COMMAND_TIMER,
   [COMMAND_TIME.cid]: COMMAND_TIME,
 };
@@ -191,6 +218,7 @@ export const COMMANDS: Readonly<Record<number, CommandSpec>> = {
 const COMMANDS_BY_WRITE_CID: Readonly<Record<number, CommandSpec>> = {
   [COMMAND_STATUS.cidWrite]: COMMAND_STATUS,
   [COMMAND_AC.cidWrite]: COMMAND_AC,
+  [COMMAND_ENERGY.cidWrite]: COMMAND_ENERGY,
   [COMMAND_TIMER.cidWrite]: COMMAND_TIMER,
   [COMMAND_TIME.cidWrite]: COMMAND_TIME,
 };
