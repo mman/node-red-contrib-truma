@@ -287,6 +287,22 @@ writable prefix.
   `0xB8` addressed to node `0x01`, which is neither us nor documented anywhere. A real capture
   confirms it: the CP Plus polls three identifiers — `17 46 40 03` at NAD `0x01`, `17 46 00 0c`
   at NAD `0x02`, and `17 46 00 1f` at NAD `0x03`, the iNet box.
+- **The iNet box caches state; a status query never touches the bus.** Two SMS queries — one for
+  temperatures, one for heater status — were answered with _no_ bus traffic at all: no upload,
+  and the data-pending flag never once left `0xFE` across 1,700 frames.
+
+  This matters more for writing than for reading. Anything emulating the box must **maintain the
+  state itself** from the downstream pushes the CP Plus sends unprompted every 30-60 seconds,
+  because nothing will ever prompt the bus on demand. An implementation that only gathered state
+  when asked would answer a remote query with stale or empty data and look broken in a way that
+  never shows up on the wire.
+
+  It also explains an asymmetry visible in every earlier capture: each `0xFF` flag and each
+  upload followed a _command_, never a read.
+
+- **The error clears on its own rather than latching.** Once the fault condition went away,
+  `error_code` returned to `0` with nothing having to acknowledge it.
+
 - **Error reporting is confirmed against a real fault.** A boiler left heating with no water in
   it produced error bytes `20 06`, which decode as `bytes[1] × 100 + bytes[0]` = **632** — and
   the panel displayed `632H` while those bytes were on the wire. Until then `error_code` had

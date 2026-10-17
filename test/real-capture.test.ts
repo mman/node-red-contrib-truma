@@ -1118,3 +1118,60 @@ describe('real capture: a genuine fault, error 632', () => {
     expect(result.stats.transportProblems).toBe(0);
   });
 });
+
+/**
+ * Two things the error capture's aftermath settled, both of which matter more
+ * for a future write path than for reading.
+ *
+ * The operator sent two status queries by SMS during this window - one for
+ * temperatures, one for heater status - and both were answered by the iNet box
+ * without a single byte crossing the bus.
+ */
+describe('real capture: the error clears, and status queries are silent', () => {
+  const result = replay(parseCapture(fixture('real-error-clears-and-silent-query.lin')).events);
+
+  const statusBuffers = result.trumaEvents.filter(
+    (e): e is Extract<typeof e, { kind: 'status-buffer' }> =>
+      e.kind === 'status-buffer' && e.buffer.cid === COMMAND_STATUS.cid,
+  );
+
+  it('clears the error rather than latching it', () => {
+    const codes = statusBuffers.map((e) =>
+      errorCodeFromBytes(
+        decodeFieldsToObject(COMMAND_STATUS, e.buffer.payload).error_code as Uint8Array,
+      ),
+    );
+    // 632 while faulted, then zero once the condition went away. Nothing had
+    // to acknowledge it.
+    expect(codes[0]).toBe(632);
+    expect(codes.at(-1)).toBe(0);
+  });
+
+  it('shows a status query producing no bus traffic whatsoever', () => {
+    // The decisive observation for anything emulating the box: a read is
+    // answered from cached state. The flag never offers an update and nothing
+    // is ever uploaded, across hundreds of frames.
+    const uploads = result.trumaEvents.filter(
+      (e) => e.kind === 'status-buffer' && e.direction === 'from-inetbox',
+    );
+    expect(uploads).toEqual([]);
+
+    const flags = new Set(
+      result.trumaEvents.filter((e) => e.kind === 'data-pending').map((e) => e.flag),
+    );
+    expect([...flags]).toEqual([0xfe]); // never 0xFF
+    expect(result.stats.framesTotal).toBeGreaterThan(500);
+  });
+
+  it('keeps receiving downstream pushes, which is where the cache comes from', () => {
+    // The box can answer from cache only because the CP Plus keeps telling it
+    // the state unprompted. An emulated box must do the same bookkeeping.
+    expect(statusBuffers.length).toBeGreaterThan(2);
+    for (const e of statusBuffers) expect(e.direction).toBe('from-cp-plus');
+  });
+
+  it('decodes cleanly', () => {
+    expect(result.stats.checksumBad).toBe(0);
+    expect(result.stats.transportProblems).toBe(0);
+  });
+});
