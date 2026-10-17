@@ -40,7 +40,7 @@ const USAGE = `truma-lin - observe a Truma CP Plus LIN bus
 Usage: truma-lin <command> [options]
 
 Commands
-  probe                     Check a port for about ten seconds and report a verdict
+  probe                     Check a port for about thirty seconds and report a verdict
   capture <file.lin>        Record raw traffic to a capture file
   sniff                     Record nothing; decode and print live
   decode <file.lin>         Replay a capture and print an annotated listing
@@ -262,8 +262,20 @@ async function withBus(
   return bus;
 }
 
+/**
+ * Default probe duration.
+ *
+ * Thirty seconds rather than ten, because an idle CP Plus is not continuously
+ * chatty: a real bus was measured running roughly seven seconds of traffic
+ * followed by a ten-second hole, on a cycle of about seventeen seconds. A
+ * ten-second probe can therefore land entirely inside a hole and report a
+ * wiring fault on a perfectly healthy bus, sending the user hunting a problem
+ * that is not there. Thirty seconds spans the whole cycle with margin.
+ */
+const PROBE_SECONDS = 30;
+
 async function cmdProbe(options: Options, io: CliIO): Promise<number> {
-  const seconds = options.seconds ?? 10;
+  const seconds = options.seconds ?? PROBE_SECONDS;
   io.err(`probing ${options.port} at ${options.baud} baud for ${seconds}s...`);
 
   const stats = new CaptureStats();
@@ -329,8 +341,14 @@ async function cmdProbe(options: Options, io: CliIO): Promise<number> {
   if (bytes === 0) {
     io.err('');
     io.err(
-      'VERDICT: nothing arrived. Check the transceiver power and wiring, that TX and RX are not' +
-        ' swapped, and that nothing else is holding the port (inetbox.py opens it exclusively).',
+      `VERDICT: nothing arrived in ${seconds}s. An idle CP Plus does go quiet for ten seconds at` +
+        ' a time, so try a longer -s first; past about thirty seconds of complete silence,' +
+        ' suspect the hardware.',
+    );
+    io.err(
+      'Check the transceiver power and wiring, that TX and RX are not swapped, and that nothing' +
+        ' else is holding the port - a second reader on the same device splits the byte stream,' +
+        ' and an orphaned one is easy to miss (lsof /dev/serial0).',
     );
     return 1;
   }

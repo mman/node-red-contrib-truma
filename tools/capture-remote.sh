@@ -28,10 +28,20 @@ NOTE_B64="$(printf '%s' "$NOTE" | base64 | tr -d '\n')"
 
 echo "recording ${SECONDS_TO_RUN}s from ${HOST}:${PORT} -> ${OUT}" >&2
 
-ssh -T -o BatchMode=yes -o ConnectTimeout=10 "$HOST" "
+# The recorder runs under `timeout` with a margin over its own duration.
+#
+# Without it a recorder can outlive the SSH connection that started it: if the
+# local end is interrupted, the remote `node` is reparented to init and keeps
+# the serial port open, silently consuming bytes. A later capture then competes
+# with the orphan for the same byte stream and records a partial, corrupted
+# view of the bus - which is extremely hard to recognise as a tooling fault
+# rather than a real finding. Letting the kernel enforce the deadline means the
+# port is always released, however the local side ends.
+ssh -T -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 "$HOST" "
   stty -F '${PORT}' raw 9600 cs8 -cstopb -parenb -echo -crtscts -ixon -ixoff min 1 time 0
   CAP_PORT='${PORT}' CAP_SECONDS='${SECONDS_TO_RUN}' \
-  CAP_NOTE=\"\$(printf '%s' '${NOTE_B64}' | base64 -d)\" node
+  CAP_NOTE=\"\$(printf '%s' '${NOTE_B64}' | base64 -d)\" \
+  timeout -k 5 \$(( ${SECONDS_TO_RUN} + 30 )) node
 " < "${HERE}/remote-capture.js" > "$OUT"
 
 echo "wrote $OUT" >&2
