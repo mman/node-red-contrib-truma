@@ -287,6 +287,38 @@ writable prefix.
   `0xB8` addressed to node `0x01`, which is neither us nor documented anywhere. A real capture
   confirms it: the CP Plus polls three identifiers — `17 46 40 03` at NAD `0x01`, `17 46 00 0c`
   at NAD `0x02`, and `17 46 00 1f` at NAD `0x03`, the iNet box.
+- **A slave that disappears is accepted straight back, with no re-registration.** The iNet box
+  was unplugged from a live bus for 50 seconds and plugged back in while recording. Across the
+  whole disruption the CP Plus issued no Assign NAD at all: it kept broadcasting Read by
+  Identifier for the box's function id once or twice a second, got silence 17 times running,
+  never reassigned the address or gave up, and accepted the returning box on its old NAD `0x03`
+  within 100 ms. So `PR SET` is a once-ever pairing step, and a node that restarts does not have
+  to register again — it simply starts answering.
+- **Answering the broadcast enumeration is how a slave presents itself.** That same Read by
+  Identifier goes to NAD `0x7F` carrying a supplier and a function id, and whichever device owns
+  that function answers _with its own address_. It runs continuously, not just at registration,
+  which means there is a standing invitation to announce ourselves rather than a one-shot
+  handshake to catch.
+- **An idle bus is not a continuously busy one.** A healthy, idle CP Plus was measured running
+  about seven seconds of traffic, then ten seconds of complete silence, on a cycle of roughly
+  seventeen seconds. Any check shorter than that cycle can land wholly inside a hole and see
+  nothing, so `truma-lin probe` defaults to thirty seconds and says so in its verdict.
+- **A cold start learns the clock well before the settings.** On a bus coming to life, the first
+  byte arrived, the clock buffer 19.5 seconds later, and the heating settings buffer only at 39.8
+  seconds. For those twenty seconds every settings field is still unknown — so `settingsKnown` is
+  driven by the heating buffer alone. A flag that any buffer could set would claim knowledge of
+  settings that are all `null`, which is exactly the "unknown versus off" confusion it exists to
+  prevent.
+- **An error does not clear when its cause is removed.** One capture caught a fault clearing once
+  the boiler cooled, which suggested time would do it. A later one does not clear at all: error
+  632, raised by asking a dry boiler to heat, was still latched ten minutes later with the
+  heating already commanded off. The code decoded as `632` independently of the device's own
+  `632H` SMS report, which cross-checks both the field offset and `errorCodeFromBytes`.
+- **Two readers on one serial device silently split the byte stream.** An orphaned recorder,
+  reparented to init after its SSH session died, held `/dev/serial0` for hours and starved every
+  later capture. It looks exactly like a dead bus and is very easy to mistake for a finding
+  about the protocol. `tools/capture-remote.sh` now runs the remote recorder under `timeout` so
+  it cannot outlive its connection, and the probe verdict mentions the failure mode.
 - **The iNet box caches state; a status query never touches the bus.** Two SMS queries — one for
   temperatures, one for heater status — were answered with _no_ bus traffic at all: no upload,
   and the data-pending flag never once left `0xFE` across 1,700 frames.
@@ -484,7 +516,12 @@ three of their levels, and `real-ac-vent-speeds.lin` / `real-ac-cool-speeds.lin`
 conditioning through vent and cool at every fan speed, and `real-electric-mix.lin` runs the
 heater on shore power through gas, electricity and mix at both power levels.
 `real-timer-modes.lin`, `real-timer-and-clock.lin` and `real-clockmode-ac-timer-vent.lin` cover
-the timers, the wall clock and the ventilation levels. `real-ac-on-23.lin` also contains a genuine single-bit
+the timers, the wall clock and the ventilation levels.
+`real-reconnect-no-reregistration.lin` is the iNet box being unplugged from a live bus for 50
+seconds and plugged back in, which is what settles whether a restart needs registering again.
+`real-wake-and-error-632.lin` catches a bus coming to life with the Combi latched in error 632,
+and is the only capture that begins before the first byte — so it is what the cold-start timings
+are measured from. `real-ac-on-23.lin` also contains a genuine single-bit
 corruption — one frame in roughly nine thousand failed its checksum — which the framer reports
 and then carries straight on from.
 
