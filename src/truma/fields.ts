@@ -1,0 +1,342 @@
+/**
+ * Field layouts of the Truma status buffers, as data.
+ *
+ * Transcribed from the bitstruct definitions in inetbox.py (`inetbox/inetbox.py`,
+ * class InetboxApp), with two corrections that were verified against the example
+ * buffer documented in that same file:
+ *
+ *  1. The 16-bit fields are LITTLE-endian. inetbox.py compiles its formats as
+ *     `">" + fields + "<"`, where the leading ">" is bitstruct's bit order and
+ *     the trailing "<" is its byte order. The example buffer settles it:
+ *     current_temp_water reads `68 0b`, which little-endian is 2920 - 19.0 °C -
+ *     where big-endian would claim 2390 °C.
+ *
+ *  2. The offsets in inetbox.py's own comments are off by one from `error_code`
+ *     onward, because `r16` is a two-byte field. Correcting it makes the status
+ *     command 20 (0x14) bytes long, which is exactly the length byte in the
+ *     documented example, and makes its writable prefix 12 (0x0C) bytes, which
+ *     matches the "ID 0x0C, 0x32" that the README describes for a write.
+ *
+ * Fields whose meaning is still unknown are listed rather than skipped. They are
+ * the raw material for further reverse engineering, so the decoder passes them
+ * through instead of hiding them.
+ */
+
+export type FieldType =
+  /** One byte. */
+  | 'u8'
+  /** Two bytes, least significant first. */
+  | 'u16'
+  /** Two raw bytes, kept as-is because they are not a single integer. */
+  | 'bytes2';
+
+export interface FieldSpec {
+  name: string;
+  offset: number;
+  type: FieldType;
+  /**
+   * Further offsets carrying the same value. The CP Plus repeats some settings
+   * and expects a write to repeat them too; a decoder should check that the
+   * copies agree, and an encoder must fill all of them.
+   */
+  mirrors?: readonly number[];
+  /** True for bytes whose meaning has not been worked out. */
+  unknown?: boolean;
+}
+
+export interface CommandSpec {
+  /** Command id as it appears in a buffer sent by the CP Plus. */
+  cid: number;
+  /** Command id used when writing a buffer back. Always cid - 1. */
+  cidWrite: number;
+  name: string;
+  /** Payload length of a buffer read from the CP Plus. */
+  readLen: number;
+  /**
+   * Payload length of a buffer written back. The writable fields are exactly
+   * those that start below this offset, which is how inetbox.py arranges them.
+   */
+  writeLen: number;
+  fields: readonly FieldSpec[];
+}
+
+export function fieldSize(type: FieldType): number {
+  return type === 'u8' ? 1 : 2;
+}
+
+/** Heating and water settings, plus the measured temperatures. */
+export const COMMAND_STATUS: CommandSpec = {
+  cid: 0x33,
+  cidWrite: 0x32,
+  name: 'status',
+  readLen: 0x14,
+  writeLen: 0x0c,
+  fields: [
+    { name: 'target_temp_room', offset: 0x00, type: 'u16' },
+    { name: 'heating_mode', offset: 0x02, type: 'u8' },
+    { name: 'unknown_03', offset: 0x03, type: 'u8', unknown: true },
+    { name: 'el_power_level', offset: 0x04, type: 'u16', mirrors: [0x08] },
+    { name: 'target_temp_water', offset: 0x06, type: 'u16' },
+    { name: 'energy_mix', offset: 0x0a, type: 'u8', mirrors: [0x0b] },
+    // Read-only from here on: these offsets lie beyond writeLen.
+    { name: 'current_temp_water', offset: 0x0c, type: 'u16' },
+    { name: 'current_temp_room', offset: 0x0e, type: 'u16' },
+    { name: 'operating_status', offset: 0x10, type: 'u8' },
+    { name: 'error_code', offset: 0x11, type: 'bytes2' },
+    { name: 'unknown_13', offset: 0x13, type: 'u8', unknown: true },
+  ],
+};
+
+/** The scheduling timer. Mostly still unknown. */
+export const COMMAND_TIMER: CommandSpec = {
+  cid: 0x3d,
+  cidWrite: 0x3c,
+  name: 'timer',
+  readLen: 0x1b,
+  writeLen: 0x1b,
+  fields: [
+    { name: 'timer_target_temp_room', offset: 0x00, type: 'u16' },
+    { name: 'timer_heating_mode', offset: 0x02, type: 'u8' },
+    { name: 'timer_unknown_03', offset: 0x03, type: 'u8', unknown: true },
+    { name: 'timer_el_power_level', offset: 0x04, type: 'u8' },
+    { name: 'timer_unknown_05', offset: 0x05, type: 'u8', unknown: true },
+    { name: 'timer_target_temp_water', offset: 0x06, type: 'u16' },
+    { name: 'timer_unknown_08', offset: 0x08, type: 'u8', unknown: true },
+    { name: 'timer_unknown_09', offset: 0x09, type: 'u8', unknown: true },
+    { name: 'timer_unknown_0a', offset: 0x0a, type: 'u8', unknown: true },
+    { name: 'timer_unknown_0b', offset: 0x0b, type: 'u8', unknown: true },
+    // inetbox.py names these two twice over, which makes them mirrored pairs
+    // in the same way el_power_level is. Whether the CP Plus really requires
+    // the repetition is unverified.
+    { name: 'timer_unknown_0c', offset: 0x0c, type: 'u8', mirrors: [0x0e], unknown: true },
+    { name: 'timer_unknown_0d', offset: 0x0d, type: 'u8', mirrors: [0x0f], unknown: true },
+    { name: 'timer_unknown_10', offset: 0x10, type: 'u8', unknown: true },
+    { name: 'timer_unknown_11', offset: 0x11, type: 'u8', unknown: true },
+    { name: 'timer_unknown_12', offset: 0x12, type: 'u8', unknown: true },
+    { name: 'timer_unknown_13', offset: 0x13, type: 'u8', unknown: true },
+    { name: 'timer_unknown_14', offset: 0x14, type: 'u8', unknown: true },
+    { name: 'timer_unknown_15', offset: 0x15, type: 'u8', unknown: true },
+    { name: 'timer_active', offset: 0x16, type: 'u8' },
+    { name: 'timer_start_minutes', offset: 0x17, type: 'u8' },
+    { name: 'timer_start_hours', offset: 0x18, type: 'u8' },
+    { name: 'timer_stop_minutes', offset: 0x19, type: 'u8' },
+    { name: 'timer_stop_hours', offset: 0x1a, type: 'u8' },
+  ],
+};
+
+/**
+ * Air conditioning, uploaded by the iNet box alongside a settings change.
+ *
+ * Worked out from a capture in which the operator drove the unit through vent
+ * and cool at four fan speeds by SMS; every byte below was observed changing in
+ * step with the command given. Only the twelve-byte write form has ever been
+ * seen, so the read length is the same.
+ */
+export const COMMAND_AC: CommandSpec = {
+  cid: 0x35,
+  cidWrite: 0x34,
+  name: 'air conditioning',
+  readLen: 0x0c,
+  writeLen: 0x0c,
+  fields: [
+    { name: 'ac_mode', offset: 0x00, type: 'u8' },
+    { name: 'ac_unknown_01', offset: 0x01, type: 'u8', unknown: true },
+    { name: 'ac_fan_speed', offset: 0x02, type: 'u8' },
+    { name: 'ac_unknown_03', offset: 0x03, type: 'u8', unknown: true },
+    { name: 'ac_target_temp', offset: 0x04, type: 'u16' },
+    { name: 'ac_unknown_06', offset: 0x06, type: 'u8', unknown: true },
+    { name: 'ac_unknown_07', offset: 0x07, type: 'u8', unknown: true },
+    { name: 'ac_unknown_08', offset: 0x08, type: 'u8', unknown: true },
+    { name: 'ac_unknown_09', offset: 0x09, type: 'u8', unknown: true },
+    // Tracked the water setpoint exactly across four observations, which is why
+    // it is named rather than left unknown - but four is not many.
+    { name: 'target_temp_water', offset: 0x0a, type: 'u16' },
+  ],
+};
+
+/** The CP Plus wall clock. */
+export const COMMAND_TIME: CommandSpec = {
+  cid: 0x15,
+  cidWrite: 0x14,
+  name: 'time',
+  readLen: 0x0a,
+  writeLen: 0x0a,
+  fields: [
+    { name: 'wall_time_hours', offset: 0x00, type: 'u8' },
+    { name: 'wall_time_minutes', offset: 0x01, type: 'u8' },
+    { name: 'wall_time_seconds', offset: 0x02, type: 'u8' },
+    { name: 'time_unknown_03', offset: 0x03, type: 'u8', unknown: true },
+    { name: 'time_unknown_04', offset: 0x04, type: 'u8', unknown: true },
+    { name: 'time_unknown_05', offset: 0x05, type: 'u8', unknown: true },
+    { name: 'clock_mode', offset: 0x06, type: 'u8' },
+    { name: 'clock_source', offset: 0x07, type: 'u8' },
+    { name: 'time_unknown_08', offset: 0x08, type: 'u8', unknown: true },
+    { name: 'time_unknown_09', offset: 0x09, type: 'u8', unknown: true },
+  ],
+};
+
+/**
+ * A buffer carrying this command id updates nothing but the command counter.
+ * It is how the CP Plus keeps the counter in step without sending settings.
+ */
+export const CID_COMMAND_COUNTER_ONLY = 0x0d;
+
+export const COMMANDS: Readonly<Record<number, CommandSpec>> = {
+  [COMMAND_STATUS.cid]: COMMAND_STATUS,
+  [COMMAND_AC.cid]: COMMAND_AC,
+  [COMMAND_TIMER.cid]: COMMAND_TIMER,
+  [COMMAND_TIME.cid]: COMMAND_TIME,
+};
+
+const COMMANDS_BY_WRITE_CID: Readonly<Record<number, CommandSpec>> = {
+  [COMMAND_STATUS.cidWrite]: COMMAND_STATUS,
+  [COMMAND_AC.cidWrite]: COMMAND_AC,
+  [COMMAND_TIMER.cidWrite]: COMMAND_TIMER,
+  [COMMAND_TIME.cidWrite]: COMMAND_TIME,
+};
+
+/** Which layout, and whether the buffer is the read or the write form of it. */
+export interface CommandMatch {
+  spec: CommandSpec;
+  /**
+   * `read` is a buffer the CP Plus sends, carrying the full layout. `write` is
+   * the form sent back to it, which carries only the writable prefix - so the
+   * same layout applies, but the read-only fields are simply absent.
+   */
+  form: 'read' | 'write';
+}
+
+/**
+ * Find the layout for a command id, in either direction.
+ *
+ * Looking up the write ids matters more than it might seem: a buffer uploaded
+ * by the iNet box uses cid - 1, and that upload is the control path. Without
+ * this, the one direction we most need to understand would decode as an
+ * unknown layout.
+ */
+export function commandMatchFor(cid: number): CommandMatch | undefined {
+  const read = COMMANDS[cid];
+  if (read) return { spec: read, form: 'read' };
+  const write = COMMANDS_BY_WRITE_CID[cid];
+  if (write) return { spec: write, form: 'write' };
+  return undefined;
+}
+
+export function commandFor(cid: number): CommandSpec | undefined {
+  return commandMatchFor(cid)?.spec;
+}
+
+/** True when a field can be written back to the CP Plus. */
+export function isWritable(spec: CommandSpec, field: FieldSpec): boolean {
+  return field.offset + fieldSize(field.type) <= spec.writeLen;
+}
+
+export interface DecodedField {
+  name: string;
+  /** Integer value, or the raw bytes for a `bytes2` field. */
+  value: number | Uint8Array;
+  unknown: boolean;
+  writable: boolean;
+  /**
+   * Set when a mirrored field's copies disagree. Worth surfacing: it would mean
+   * either the layout is wrong or the buffer is corrupt.
+   */
+  mirrorMismatch?: number[];
+}
+
+function readAt(payload: Uint8Array, offset: number, type: FieldType): number | Uint8Array {
+  switch (type) {
+    case 'u8':
+      return payload[offset]!;
+    case 'u16':
+      // Least significant byte first; see the note at the top of this file.
+      return payload[offset]! | (payload[offset + 1]! << 8);
+    case 'bytes2':
+      return payload.slice(offset, offset + 2);
+  }
+}
+
+/**
+ * Decode a buffer payload into its fields.
+ *
+ * A payload shorter than the layout expects yields only the fields that fit,
+ * rather than throwing: a truncated buffer still tells us something, and on a
+ * bus this poorly documented an unexpected length is a thing to report, not a
+ * reason to drop the data.
+ */
+export function decodeFields(spec: CommandSpec, payload: Uint8Array): DecodedField[] {
+  const out: DecodedField[] = [];
+  for (const field of spec.fields) {
+    const size = fieldSize(field.type);
+    if (field.offset + size > payload.length) continue;
+    const value = readAt(payload, field.offset, field.type);
+    const decoded: DecodedField = {
+      name: field.name,
+      value,
+      unknown: field.unknown ?? false,
+      writable: isWritable(spec, field),
+    };
+    for (const mirror of field.mirrors ?? []) {
+      if (mirror + size > payload.length) continue;
+      const other = readAt(payload, mirror, field.type);
+      if (typeof other === 'number' && typeof value === 'number' && other !== value) {
+        decoded.mirrorMismatch = [...(decoded.mirrorMismatch ?? []), mirror];
+      }
+    }
+    out.push(decoded);
+  }
+  return out;
+}
+
+/** Decode into a plain object, which is what consumers usually want. */
+export function decodeFieldsToObject(
+  spec: CommandSpec,
+  payload: Uint8Array,
+): Record<string, number | Uint8Array> {
+  return Object.fromEntries(decodeFields(spec, payload).map((f) => [f.name, f.value]));
+}
+
+/**
+ * Build a writable payload from field values, filling mirrors.
+ *
+ * Returns the writable prefix only - `writeLen` bytes. Any field not supplied
+ * is left at zero, which is why the caller has to have seen a buffer from the
+ * CP Plus first: writing a partially filled buffer would reset settings nobody
+ * asked to change.
+ */
+export function encodeFields(spec: CommandSpec, values: Record<string, number>): Uint8Array {
+  return encodeInto(spec, values, spec.writeLen, true);
+}
+
+/**
+ * Build a complete buffer payload, read-only fields included.
+ *
+ * Not used when talking to a real CP Plus - it decides those values, not us -
+ * but needed to construct fixtures and to stand in for a CP Plus in tests.
+ */
+export function encodeFieldsFull(spec: CommandSpec, values: Record<string, number>): Uint8Array {
+  return encodeInto(spec, values, spec.readLen, false);
+}
+
+function encodeInto(
+  spec: CommandSpec,
+  values: Record<string, number>,
+  size: number,
+  writableOnly: boolean,
+): Uint8Array {
+  const out = new Uint8Array(size);
+  for (const field of spec.fields) {
+    if (writableOnly && !isWritable(spec, field)) continue;
+    const value = values[field.name];
+    if (value === undefined) continue;
+    if (field.type === 'bytes2') {
+      throw new Error(`cannot encode raw field ${field.name}`);
+    }
+    for (const offset of [field.offset, ...(field.mirrors ?? [])]) {
+      if (offset + fieldSize(field.type) > out.length) continue;
+      out[offset] = value & 0xff;
+      if (field.type === 'u16') out[offset + 1] = (value >> 8) & 0xff;
+    }
+  }
+  return out;
+}

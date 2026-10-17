@@ -1,0 +1,201 @@
+/**
+ * Scaling and enumerations for the values Truma puts in its status buffers.
+ *
+ * Every enumeration is exposed as plain data so that consumers get both the raw
+ * code and a label. inetbox.py translated codes to localised strings inside the
+ * decoder and published only the string, which loses information when a code
+ * turns up that nobody has seen yet - and on a bus this incompletely
+ * reverse-engineered, that happens. Here an unrecognised code still decodes,
+ * and says so.
+ */
+
+/**
+ * Temperatures travel as tenths of a Kelvin. These three values all mean "not
+ * set" rather than a temperature; 0x0000 is what inetbox.py writes to turn a
+ * setpoint off, while 0xAAA and 0xAAAA are what the CP Plus sends.
+ */
+export const TEMP_OFF_CODES: readonly number[] = [0x0000, 0x0aaa, 0xaaaa];
+
+/** Decode a temperature code to °C, or null when it means "not set". */
+export function tempFromCode(code: number): number | null {
+  if (TEMP_OFF_CODES.includes(code)) return null;
+  // Tenths of a Kelvin. Rounded to one decimal to avoid binary-float artefacts
+  // such as 19.000000000000004.
+  return Math.round((code / 10 - 273) * 10) / 10;
+}
+
+/**
+ * Encode °C back to a temperature code. Null, and anything below 5 °C, becomes
+ * the "not set" code - the CP Plus rejects setpoints below its own minimum, and
+ * inetbox.py settled on 0x0000 for this rather than 0xAAA.
+ */
+export function tempToCode(celsius: number | null): number {
+  if (celsius === null || celsius < 5) return 0x0000;
+  return Math.round((celsius + 273) * 10);
+}
+
+/** Battery voltage, reported as tenths of a volt in a single byte. */
+export function voltageFromByte(byte: number): number {
+  return Math.round((byte / 10) * 10) / 10;
+}
+
+/**
+ * Error code, stored as two bytes where the second is the hundreds part.
+ * Zero means no error.
+ */
+export function errorCodeFromBytes(bytes: Uint8Array | number[]): number {
+  const b = Array.from(bytes);
+  return (b[1] ?? 0) * 100 + (b[0] ?? 0);
+}
+
+export interface Enumerated<T extends number = number> {
+  code: T;
+  label: string;
+  /** False when the code is not one we have a name for. */
+  known: boolean;
+}
+
+/** Look a code up in a table, keeping the code when there is no name for it. */
+export function enumerate(table: Readonly<Record<number, string>>, code: number): Enumerated {
+  const label = table[code];
+  return label === undefined
+    ? { code, label: `unknown (0x${code.toString(16).padStart(2, '0')})`, known: false }
+    : { code, label, known: true };
+}
+
+/** Reverse lookup, for encoding a label back to its code. */
+export function codeFor(
+  table: Readonly<Record<number, string>>,
+  label: string,
+): number | undefined {
+  for (const [code, name] of Object.entries(table)) {
+    if (name === label) return Number(code);
+  }
+  return undefined;
+}
+
+export const OPERATING_STATUS: Readonly<Record<number, string>> = {
+  0: 'off',
+  1: 'warning',
+  4: 'starting',
+  5: 'on',
+};
+
+/**
+ * Heating mode, which the CP Plus presents as a fan level.
+ *
+ * `0x0A` is labelled "boost" by inetbox.py. That is wrong, and this is the one
+ * place where this project knowingly contradicts it. Two independent
+ * observations fix the values, neither relying on anyone's recollection:
+ *
+ *  - An operator sent their iNet box an SMS setting the fan to HIGH. The buffer
+ *    the box uploaded in reply carried `0x0A`.
+ *  - The same operator then cycled the panel eco -> high -> boost -> high ->
+ *    eco. The bus showed 0x01 -> 0x0A -> 0x0B -> 0x0A -> 0x01, a palindrome
+ *    whose centre is boost whatever order anyone remembers.
+ *
+ * Two quirks worth knowing. SMS control offers only eco and high, so boost is
+ * panel-only. And the panel would not offer boost at a 17 °C setpoint - the
+ * operator had to raise the target to 23 °C first - so the mode may not be
+ * independent of the target, which anything writing these fields should
+ * establish rather than assume.
+ */
+export const HEATING_MODE: Readonly<Record<number, string>> = {
+  0: 'off',
+  1: 'eco',
+  10: 'high',
+  11: 'boost',
+};
+
+/** Two bits: gas, electricity, or both. */
+export const ENERGY_MIX: Readonly<Record<number, string>> = {
+  0b00: 'none',
+  0b01: 'gas',
+  0b10: 'electricity',
+  0b11: 'mix',
+};
+
+/** Electric heating power in watts; only these three values are accepted. */
+export const EL_POWER_LEVELS: readonly number[] = [0, 900, 1800];
+
+/**
+ * Water setpoints the CP Plus accepts, in °C. The panel and the SMS interface
+ * name 40 "eco" and 60 "hot"; 200 is the boost setting.
+ */
+export const TARGET_TEMP_WATER_VALUES: readonly number[] = [0, 40, 60, 200];
+
+export const CLOCK_MODE: Readonly<Record<number, string>> = { 0: '24h', 1: '12h' };
+
+export const CLOCK_SOURCE: Readonly<Record<number, string>> = { 1: 'manual', 2: 'inetbox' };
+
+/**
+ * Enumerations for the display frames (0x20-0x22). These are read off the
+ * CP Plus display rather than from its settings, and are less well understood -
+ * the question marks are inetbox.py's own and are kept here because pretending
+ * to certainty would be worse than admitting the gap.
+ */
+export const ENERGY_MIX_DISPLAY: Readonly<Record<number, string>> = {
+  0x00: 'electricity',
+  0xfa: 'gas/mix',
+};
+
+export const ENERGY_MODE: Readonly<Record<number, string>> = {
+  0x00: 'gas',
+  0x09: 'mix/electricity 1',
+  0x12: 'mix/electricity 2',
+};
+
+export const ENERGY_MODE_2: Readonly<Record<number, string>> = {
+  0x1: 'gas',
+  0x2: 'electricity',
+  0x3: 'gas/electricity',
+};
+
+export const VENT_MODE: Readonly<Record<number, string>> = {
+  0x00: 'off',
+  0x01: 'vent 1',
+  0x02: 'vent 2',
+  0x03: 'vent 3',
+  0x04: 'vent 4',
+  0x05: 'vent 5',
+  0x06: 'vent 6',
+  0x07: 'vent 7',
+  0x08: 'vent 8',
+  0x09: 'vent 9',
+  0x0a: 'vent 10',
+  0x0b: 'eco',
+  0x0d: 'high',
+};
+
+export const VENT_OR_OPERATING_STATUS: Readonly<Record<number, string>> = {
+  0x01: 'off',
+  0x02: 'on',
+  0x21: 'airvent (?)',
+  0x22: 'on + airvent',
+  0x31: 'error (?)',
+  0x32: 'fatal error',
+};
+
+export const CP_PLUS_DISPLAY_STATUS: Readonly<Record<number, string>> = {
+  0x00: 'standby, ac off',
+  0x20: 'standby, ac on',
+  0x40: 'boiler off',
+  0x50: 'boiler on',
+  0x70: 'fatal error',
+  0xd0: 'error',
+  0xf0: 'heating on',
+};
+
+export const HEATING_STATUS: Readonly<Record<number, string>> = {
+  0x10: 'boiler eco done',
+  0x11: 'boiler eco heating',
+  0x30: 'boiler hot done',
+  0x31: 'boiler hot heating',
+};
+
+export const HEATING_STATUS_2: Readonly<Record<number, string>> = {
+  0x04: 'normal',
+  0x05: 'error',
+  0xfe: 'normal (?)',
+  0xff: 'fatal error (?)',
+};
