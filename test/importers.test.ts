@@ -179,7 +179,7 @@ describe('importPylog', () => {
     const header = got.events[0]!;
     if (header.kind === 'event') throw new Error('unreachable');
     expect(toHex(header.bytes)).toBe('00 55 d8');
-    expect(replay(got.events).stats.resyncWithoutBreak).toBe(0);
+    expect(replay(got.events).stats.bytesDiscarded).toBe(0);
   });
 
   it('reads a timestamped log and keeps the relative timing', () => {

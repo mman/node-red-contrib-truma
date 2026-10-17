@@ -134,8 +134,6 @@ export interface FramerStats {
   checksumPythonOnly: number;
   parityRejects: number;
   unansweredHeaders: number;
-  /** Resynced on sync+parity with no 0x00 ahead of the sync byte. */
-  resyncWithoutBreak: number;
 }
 
 function emptyStats(): FramerStats {
@@ -148,7 +146,6 @@ function emptyStats(): FramerStats {
     checksumPythonOnly: 0,
     parityRejects: 0,
     unansweredHeaders: 0,
-    resyncWithoutBreak: 0,
   };
 }
 
@@ -248,7 +245,9 @@ export class LinFramer {
         // and makes the framer's output depend on how the stream was chunked.
         const end = this.buf.length - this.trailingBreakRun();
         if (end <= 0) return false;
-        this.accountPrefix(end, 'unsynced', events);
+        // The break has already been set aside above; excusing it again here
+        // is what made this counter disagree between chunkings.
+        this.accountPrefix(end, 'unsynced', events, false);
         this.consume(end);
         return false;
       }
@@ -267,10 +266,6 @@ export class LinFramer {
       this.consume(sync + 1);
       this.stats.parityRejects += 1;
     }
-
-    // Synced. A preceding 0x00 is the break collapsing into a byte; its absence
-    // is worth counting, because a healthy bus produces one almost every time.
-    if (sync > 0 && this.buf[sync - 1] !== 0x00) this.stats.resyncWithoutBreak += 1;
 
     if (PROBE_UNANSWERED_IDS.includes(id) && this.probeUnanswered(sync, id, pidByte, events)) {
       return true;
@@ -350,9 +345,19 @@ export class LinFramer {
     while (probe < limit && this.buf[probe] === 0x00) probe += 1;
 
     const zeros = probe - dataStart;
-    if (zeros === 0) return false;
 
-    const confirmedBySync = probe < this.buf.length && this.buf[probe] === 0x55;
+    // The next frame's sync byte, with or without a break in front of it. A
+    // break does not always leave a byte behind - step() treats it as optional
+    // when syncing - so requiring one here would mean a header followed by a
+    // zero-length break could never be recognised, and the next frame would be
+    // swallowed as this one's data field. Requiring a parity-valid identifier
+    // after the sync byte keeps the false-positive rate at roughly 1 in 1024.
+    const confirmedBySync =
+      probe < this.buf.length &&
+      this.buf[probe] === 0x55 &&
+      (zeros > 0
+        ? true
+        : probe + 1 < this.buf.length && validatePid(this.buf[probe + 1]!) !== undefined);
     const resolvableByZeroRun = zeros >= MAX_BREAK_BYTES && ZERO_RUN_RESOLVABLE_IDS.includes(id);
     if (!confirmedBySync && !resolvableByZeroRun) return false;
 
@@ -372,10 +377,21 @@ export class LinFramer {
    * Callers consume separately, because the frame path needs the original
    * indices to stay valid while it reads data and timestamps out of the buffer.
    */
-  private accountPrefix(end: number, reason: LinDiscarded['reason'], events: LinEvent[]): void {
+  private accountPrefix(
+    end: number,
+    reason: LinDiscarded['reason'],
+    events: LinEvent[],
+    /**
+     * Whether to treat a short run of zeros at the end of the prefix as the
+     * break of the frame we just synced to, rather than as junk. False when
+     * the caller has already set the break aside, because excusing it twice
+     * made the byte count depend on where the chunk boundary fell.
+     */
+    exemptBreak = true,
+  ): void {
     if (end <= 0) return;
     let count = end;
-    if (reason === 'unsynced') {
+    if (exemptBreak && reason === 'unsynced') {
       // A short run of zeros at the end of the prefix is the break of the frame
       // we just synced to, not junk. Counting it would make every healthy bus
       // look like it was leaking a few bytes per frame - and because a chunk

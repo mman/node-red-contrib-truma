@@ -108,7 +108,6 @@ export class CaptureStats {
   checksumPythonOnly = 0;
   unansweredTotal = 0;
   parityRejects = 0;
-  resyncWithoutBreak = 0;
 
   statusBuffers = 0;
   statusBufferChecksumBad = 0;

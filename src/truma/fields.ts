@@ -64,6 +64,13 @@ export interface CommandSpec {
    * settings and the schedule.
    */
   writeFormDiffers?: boolean;
+  /**
+   * Set when this layout describes the WRITE form only, and the read form the
+   * CP Plus pushes back has a different one that has not been worked out. The
+   * spec is then not applied to `cid`, so a read buffer reports an unknown
+   * layout rather than being decoded with the wrong offsets.
+   */
+  writeFormOnly?: boolean;
   fields: readonly FieldSpec[];
 }
 
@@ -142,15 +149,18 @@ export const COMMAND_TIMER: CommandSpec = {
 };
 
 /**
- * Air conditioning, plus the energy selection, uploaded by the iNet box
- * alongside any settings change. The one buffer that appears for every kind of
- * change, heating or cooling.
+ * Air conditioning, plus the energy selection, as the iNet box UPLOADS it.
+ * The one buffer that appears for every kind of change, heating or cooling.
  *
  * Worked out from two captures: one driving the air conditioner through vent
  * and cool at four fan speeds, another stepping the heater through gas,
  * electricity and mix at both power levels. Every named byte was observed
- * moving in step with the command given, across fourteen buffers. Only the
- * twelve-byte write form has ever been seen, so the read length is the same.
+ * moving in step with the command given, across fourteen buffers.
+ *
+ * This is the twelve-byte write form only. The CP Plus also pushes an
+ * eighteen-byte read form under cid 0x35 whose layout differs from offset 0x08
+ * on - it carries temperatures where this has the electric power - so that cid
+ * is deliberately left undecoded rather than read with these offsets.
  */
 export const COMMAND_AC: CommandSpec = {
   cid: 0x35,
@@ -158,6 +168,7 @@ export const COMMAND_AC: CommandSpec = {
   name: 'air conditioning',
   readLen: 0x0c,
   writeLen: 0x0c,
+  writeFormOnly: true,
   fields: [
     { name: 'ac_mode', offset: 0x00, type: 'u8' },
     { name: 'ac_unknown_01', offset: 0x01, type: 'u8', unknown: true },
@@ -179,6 +190,9 @@ export const COMMAND_AC: CommandSpec = {
  * Both of its substantive fields are mirrored, the same way the status buffer
  * mirrors them. Confirmed across nine buffers spanning gas, electricity and
  * mix at 0, 900 and 1800 W.
+ *
+ * Write form only, like COMMAND_AC: the read form under cid 0x37 is eighteen
+ * bytes with a different layout, so that cid is left undecoded.
  */
 export const COMMAND_ENERGY: CommandSpec = {
   cid: 0x37,
@@ -186,6 +200,7 @@ export const COMMAND_ENERGY: CommandSpec = {
   name: 'energy',
   readLen: 0x0c,
   writeLen: 0x0c,
+  writeFormOnly: true,
   fields: [
     { name: 'energy_mix', offset: 0x00, type: 'u8', mirrors: [0x02] },
     { name: 'energy_unknown_01', offset: 0x01, type: 'u8', unknown: true },
@@ -270,19 +285,23 @@ export const COMMAND_TIME: CommandSpec = {
  */
 export const CID_COMMAND_COUNTER_ONLY = 0x0d;
 
-export const COMMANDS: Readonly<Record<number, CommandSpec>> = {
-  [COMMAND_STATUS.cid]: COMMAND_STATUS,
-  [COMMAND_AC.cid]: COMMAND_AC,
-  [COMMAND_ENERGY.cid]: COMMAND_ENERGY,
-  [COMMAND_TIMER.cid]: COMMAND_TIMER,
-  [COMMAND_AC_TIMER.cid]: COMMAND_AC_TIMER,
-  [COMMAND_TIME.cid]: COMMAND_TIME,
-};
+/** Every layout this project knows, write-form-only ones included. */
+export const ALL_COMMANDS: readonly CommandSpec[] = [
+  COMMAND_STATUS,
+  COMMAND_AC,
+  COMMAND_ENERGY,
+  COMMAND_TIMER,
+  COMMAND_AC_TIMER,
+  COMMAND_TIME,
+];
+
+/** Layouts reachable by the command id the CP Plus pushes. */
+export const COMMANDS: Readonly<Record<number, CommandSpec>> = Object.fromEntries(
+  ALL_COMMANDS.filter((spec) => !spec.writeFormOnly).map((spec) => [spec.cid, spec]),
+);
 
 const COMMANDS_BY_WRITE_CID: Readonly<Record<number, CommandSpec>> = Object.fromEntries(
-  Object.values(COMMANDS)
-    .filter((spec) => !spec.writeFormDiffers)
-    .map((spec) => [spec.cidWrite, spec]),
+  ALL_COMMANDS.filter((spec) => !spec.writeFormDiffers).map((spec) => [spec.cidWrite, spec]),
 );
 
 /** Which layout, and whether the buffer is the read or the write form of it. */
@@ -395,6 +414,13 @@ export function decodeFieldsToObject(
  * asked to change.
  */
 export function encodeFields(spec: CommandSpec, values: Record<string, number>): Uint8Array {
+  if (spec.writeFormDiffers) {
+    // isWritable decides from readLen offsets, which are not the write form's
+    // for these, so it would silently drop or misplace every field.
+    throw new Error(
+      `${spec.name}: the write form has a different layout, so this spec cannot encode it`,
+    );
+  }
   return encodeInto(spec, values, spec.writeLen, true);
 }
 

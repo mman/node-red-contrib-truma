@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { parseCapture } from '../src/capture/format.js';
 import { replay } from '../src/replay.js';
 import { LIN_ID } from '../src/lin/pid.js';
+import { readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import {
+  ALL_COMMANDS,
   COMMAND_AC,
   COMMAND_ENERGY,
   COMMAND_STATUS,
@@ -891,5 +894,73 @@ describe('real capture: clock mode, AC timer and vent levels', () => {
   it('decodes cleanly', () => {
     expect(result.stats.checksumBad).toBe(0);
     expect(result.stats.transportProblems).toBe(0);
+  });
+});
+
+/**
+ * A guard against the whole class of mistake that produced the 0x35/0x37 bug:
+ * declaring a layout for a command id and never checking it against a buffer
+ * that id actually carried.
+ */
+describe('real capture: every declared layout matches reality', () => {
+  /** cid -> the buffer lengths actually observed, across every real capture. */
+  const observed = new Map<number, Set<number>>();
+  for (const name of readdirSync(join(__dirname, 'fixtures'))) {
+    if (!name.startsWith('real-') || !name.endsWith('.lin')) continue;
+    for (const e of replay(parseCapture(fixture(name)).events).trumaEvents) {
+      if (e.kind !== 'status-buffer') continue;
+      const set = observed.get(e.buffer.cid) ?? new Set<number>();
+      set.add(e.buffer.length);
+      observed.set(e.buffer.cid, set);
+    }
+  }
+
+  it('declares the right readLen for every command id it claims to decode', () => {
+    for (const spec of ALL_COMMANDS) {
+      if (spec.writeFormOnly) continue;
+      const seen = observed.get(spec.cid);
+      if (!seen) continue; // not exercised by any capture yet
+      expect([...seen], `${spec.name} (cid 0x${spec.cid.toString(16)})`).toEqual([spec.readLen]);
+    }
+  });
+
+  it('declares the right writeLen for every write form it claims to encode', () => {
+    for (const spec of ALL_COMMANDS) {
+      const seen = observed.get(spec.cidWrite);
+      if (!seen) continue;
+      expect([...seen], `${spec.name} write (cid 0x${spec.cidWrite.toString(16)})`).toEqual([
+        spec.writeLen,
+      ]);
+    }
+  });
+
+  it('never decodes an electric power level the heater cannot produce', () => {
+    // The symptom that exposed the bug: a read-form buffer decoded with the
+    // write form's offsets reported a temperature as a wattage.
+    for (const name of readdirSync(join(__dirname, 'fixtures'))) {
+      if (!name.startsWith('real-') || !name.endsWith('.lin')) continue;
+      for (const e of replay(parseCapture(fixture(name)).events).trumaEvents) {
+        if (e.kind !== 'status-buffer' || !e.buffer.spec) continue;
+        const fields = decodeFieldsToObject(e.buffer.spec, e.buffer.payload);
+        for (const key of ['el_power_level', 'timer_el_power_level']) {
+          const value = fields[key];
+          if (typeof value !== 'number') continue;
+          expect(EL_POWER_LEVELS, `${name} cid 0x${e.buffer.cid.toString(16)} ${key}`).toContain(
+            value,
+          );
+        }
+      }
+    }
+  });
+
+  it('leaves a command id undecoded rather than decoding it wrongly', () => {
+    // 0x35 and 0x37 are real and appear in captures, but their read layouts
+    // are not worked out, so they must report no spec at all.
+    for (const cid of [0x35, 0x37]) {
+      expect(observed.has(cid), `cid 0x${cid.toString(16)} should appear in the fixtures`).toBe(
+        true,
+      );
+      expect(commandMatchFor(cid), `cid 0x${cid.toString(16)}`).toBeUndefined();
+    }
   });
 });

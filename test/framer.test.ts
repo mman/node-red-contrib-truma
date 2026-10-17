@@ -197,11 +197,35 @@ describe('LinFramer', () => {
       expect(frames(framer.push(rest, 1))).toHaveLength(1);
     });
 
-    it('reports a resync that had no break byte in front of it', () => {
+    it('syncs on parity alone when the break left no byte behind', () => {
+      // The break does not always collapse into a 0x00; a frame must still be
+      // recognised from sync plus a parity-valid identifier.
       const framer = new LinFramer();
-      // 0xAB immediately before the sync byte: synced on parity alone.
-      framer.push(Uint8Array.from([0xab, ...frame(LIN_ID.DISPLAY_0, DISPLAY_DATA).slice(1)]), 0);
-      expect(framer.stats.resyncWithoutBreak).toBe(1);
+      const events = framer.push(
+        Uint8Array.from([0xab, ...frame(LIN_ID.DISPLAY_0, DISPLAY_DATA).slice(1)]),
+        0,
+      );
+      expect(frames(events)).toHaveLength(1);
+    });
+
+    it('recognises an unanswered header even with no break byte after it', () => {
+      // Regression: requiring a 0x00 here meant a zero-length break swallowed
+      // the whole next frame as this header's data field.
+      const events = feed([
+        ...header(LIN_ID.DISPLAY_0, { breakBytes: 0 }),
+        ...frame(LIN_ID.DISPLAY_1, DISPLAY_DATA, { breakBytes: 0 }),
+      ]);
+      expect(withoutTiming(events)).toEqual([
+        { kind: 'unanswered-header', id: LIN_ID.DISPLAY_0 },
+        {
+          kind: 'frame',
+          id: LIN_ID.DISPLAY_1,
+          data: toHex(DISPLAY_DATA),
+          checksum: expect.any(Number),
+          checksumOk: true,
+          checksumKind: 'enhanced',
+        },
+      ]);
     });
   });
 
