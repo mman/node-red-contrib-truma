@@ -126,10 +126,30 @@
         <dd><code>truma/state</code></dd>
         <dt>payload <span class="property-type">object</span></dt>
         <dd>
-          <code>settings</code> from the status buffers, <code>display</code> from the broadcast
-          panel frames, <code>unknown</code> for bytes not yet decoded, and <code>meta</code> with
-          what has been seen on the bus. Values are <code>null</code> until the bus has said what
-          they are, so "off" and "not yet known" stay distinguishable.
+          Four sections:
+          <ul>
+            <li>
+              <code>settings</code> &mdash; what the heater is set to, from the status buffers.
+              Authoritative, and the only part that can eventually be written.
+            </li>
+            <li>
+              <code>ac</code> &mdash; air conditioning: <code>mode</code> (off, vent, cool),
+              <code>fanSpeed</code> (off, low, mid, high, night), <code>targetTemp</code>, and a
+              second <code>ambientTemp</code> the unit reports.
+            </li>
+            <li>
+              <code>display</code> &mdash; what the panel is showing, from the broadcast frames.
+              Arrives without any handshake, but cannot be written.
+            </li>
+            <li>
+              <code>unknown</code> and <code>meta</code> &mdash; bytes not yet decoded, passed
+              through rather than dropped, and what has been seen on the bus.
+            </li>
+          </ul>
+          Values are <code>null</code> until the bus has said what they are, so "off" and "not yet
+          known" stay distinguishable. Enumerated values carry both the raw <code>code</code> and a
+          <code>label</code>, plus <code>known: false</code> when nobody has documented that code
+          &mdash; so a heater reporting something new says so rather than guessing.
         </dd>
       </dl>
     </li>
@@ -161,6 +181,11 @@
     The settings a Truma heater actually holds are exchanged over the LIN transport layer, and only
     when something is acting as the iNet box. With nothing answering, this node will show the
     display frames and report that no settings have been seen - that is expected, not a fault.
+  </p>
+  <p>
+    Air conditioning is reported separately, under <code>ac</code>, because it is a different
+    appliance on the same bus carried by its own frames. It is also less completely understood: the
+    mode, fan speed and setpoint are decoded, the remaining bytes are not.
   </p>
   <p>
     Setting <b>Capture to</b> records the raw byte stream to a <code>.lin</code> file. Those files

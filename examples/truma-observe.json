@@ -2,7 +2,7 @@
   {
     "id": "truma-tab",
     "type": "tab",
-    "label": "Truma — observe",
+    "label": "Truma \u2014 observe",
     "disabled": false,
     "info": "Reads the LIN bus between a Truma CP Plus and an iNet box and reports the\nheater's settings.\n\nBefore deploying:\n\n1. Set the serial port on the `truma` node (`/dev/serial0` on a Raspberry Pi).\n2. Stop inetbox.py if you run it - it opens the port exclusively.\n3. Check the wiring first with `npx truma-lin probe -p /dev/serial0`.\n\nThis flow only listens. Nothing here can transmit to the bus.\n"
   },
@@ -58,7 +58,7 @@
         "t": "set",
         "p": "payload",
         "pt": "msg",
-        "to": "{\t   \"room\": payload.settings.currentTempRoom,\t   \"target\": payload.settings.targetTempRoom,\t   \"water\": payload.settings.currentTempWater,\t   \"targetWater\": payload.settings.targetTempWater,\t   \"mode\": payload.settings.heatingMode.label,\t   \"energy\": payload.settings.energyMix.label,\t   \"status\": payload.settings.operatingStatus.label,\t   \"error\": payload.settings.errorCode,\t   \"volts\": payload.display.voltage\t}",
+        "to": "{\t   \"room\": payload.settings.currentTempRoom,\t   \"target\": payload.settings.targetTempRoom,\t   \"water\": payload.settings.currentTempWater,\t   \"targetWater\": payload.settings.targetTempWater,\t   \"fan\": payload.settings.heatingMode.label,\t   \"energy\": payload.settings.energyMix.label,\t   \"power\": payload.settings.elPowerLevel,\t   \"status\": payload.settings.operatingStatus.label,\t   \"error\": payload.settings.errorCode,\t   \"volts\": payload.display.voltage,\t   \"acMode\": payload.ac.mode.label,\t   \"acFan\": payload.ac.fanSpeed.label,\t   \"acTarget\": payload.ac.targetTemp\t}",
         "tot": "jsonata"
       }
     ],
@@ -89,7 +89,11 @@
     "type": "inject",
     "z": "truma-tab",
     "name": "ask for the current state",
-    "props": [{ "p": "payload" }],
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
     "repeat": "",
     "crontab": "",
     "once": false,
