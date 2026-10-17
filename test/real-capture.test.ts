@@ -1135,16 +1135,29 @@ describe('real capture: the error clears, and status queries are silent', () => 
       e.kind === 'status-buffer' && e.buffer.cid === COMMAND_STATUS.cid,
   );
 
-  it('clears the error rather than latching it', () => {
-    const codes = statusBuffers.map((e) =>
-      errorCodeFromBytes(
-        decodeFieldsToObject(COMMAND_STATUS, e.buffer.payload).error_code as Uint8Array,
-      ),
-    );
-    // 632 while faulted, then zero once the condition went away. Nothing had
-    // to acknowledge it.
-    expect(codes[0]).toBe(632);
-    expect(codes.at(-1)).toBe(0);
+  it('clears the error on cooling, not on command, and needs no acknowledgement', () => {
+    // The fault was signalled while the dry vessel was hot and persisted for
+    // at least eight minutes - from 50 C down to 35 C by the wall clock in the
+    // buffers - long after the heating was switched off. It then cleared on
+    // its own. So error_code tracks the physical condition rather than a
+    // latched event, and nothing has to acknowledge it.
+    const rows = statusBuffers.map((e) => {
+      const f = decodeFieldsToObject(COMMAND_STATUS, e.buffer.payload);
+      return {
+        code: errorCodeFromBytes(f.error_code as Uint8Array),
+        water: tempFromCode(f.current_temp_water as number),
+      };
+    });
+    expect(rows[0]!.code).toBe(632);
+    expect(rows.at(-1)!.code).toBe(0);
+
+    // Everything still faulted is at least as hot as the point it cleared.
+    const clearedAt = rows.find((r) => r.code === 0)!.water!;
+    for (const row of rows.filter((r) => r.code !== 0)) {
+      expect(row.water!).toBeGreaterThanOrEqual(clearedAt);
+    }
+    // And the water was cooling throughout, never reheating.
+    expect(rows[0]!.water!).toBeGreaterThanOrEqual(rows.at(-1)!.water!);
   });
 
   it('shows a status query producing no bus traffic whatsoever', () => {

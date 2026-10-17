@@ -300,8 +300,14 @@ writable prefix.
   It also explains an asymmetry visible in every earlier capture: each `0xFF` flag and each
   upload followed a _command_, never a read.
 
-- **The error clears on its own rather than latching.** Once the fault condition went away,
-  `error_code` returned to `0` with nothing having to acknowledge it.
+- **An error tracks the physical condition, and outlives the cause by minutes.** The dry-boiler
+  fault persisted for at least eight minutes after the heating was switched off, while the
+  vessel cooled from 50 °C to 35 °C, and then cleared on its own with nothing acknowledging it.
+
+  Worth knowing before writing anything: a command that removes the cause does **not** clear the
+  error. An implementation that waits for `error_code` to return to zero as confirmation would
+  conclude its command had failed, and might well retry or report a fault that is merely cooling
+  off.
 
 - **Error reporting is confirmed against a real fault.** A boiler left heating with no water in
   it produced error bytes `20 06`, which decode as `bytes[1] × 100 + bytes[0]` = **632** — and
