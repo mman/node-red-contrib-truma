@@ -1188,3 +1188,160 @@ describe('real capture: the error clears, and status queries are silent', () => 
     expect(result.stats.transportProblems).toBe(0);
   });
 });
+
+/**
+ * The iNet box unplugged from a live bus and plugged back in, recorded
+ * 2026-10-17. The operator pulled the harness feeding the box at t≈49 s and
+ * restored it at t≈99 s.
+ *
+ * Recorded to settle one question for the control phase: after our own node
+ * restarts, do we have to be registered again before the CP Plus will talk to
+ * us? The answer is no, and this fixture is the evidence.
+ */
+describe('real capture: the iNet box leaves the bus and comes back', () => {
+  const result = replay(parseCapture(fixture('real-reconnect-no-reregistration.lin')).events);
+
+  const responsesFrom = (nad: number) =>
+    result.trumaEvents.filter((e) => e.kind === 'service' && e.sid >= 0xf0 && e.nad === nad);
+
+  it('decodes the whole disruption without a single error', () => {
+    expect(result.stats.checksumBad).toBe(0);
+    expect(result.stats.transportProblems).toBe(0);
+    expect(result.stats.bytesDiscarded).toBe(0);
+  });
+
+  /**
+   * The unplugged interval, read off the bus rather than from a stopwatch: it
+   * is the longest hole in the box's own answers. Deriving it keeps these tests
+   * independent of where the fixture was trimmed, since `trim` rebases
+   * timestamps to zero.
+   */
+  const outage = (() => {
+    const times = responsesFrom(TRUMA_NAD).map((e) => e.tMs);
+    let from = 0;
+    let to = 0;
+    for (let i = 1; i < times.length; i++) {
+      if (times[i]! - times[i - 1]! > to - from) {
+        from = times[i - 1]!;
+        to = times[i]!;
+      }
+    }
+    return { from, to };
+  })();
+
+  it('shows the iNet box going away and returning', () => {
+    expect(responsesFrom(TRUMA_NAD).length).toBeGreaterThan(5);
+    expect(outage.to - outage.from).toBeGreaterThan(40_000);
+  });
+
+  it('never reassigns the node address, so a restart needs no registration', () => {
+    // The decisive assertion. "PR SET" on the panel performs Assign NAD; if the
+    // CP Plus repeated it whenever a slave reappeared, our node would have to
+    // implement registration on every startup. It does not: across the whole
+    // outage and recovery the master issues only Read by Identifier and the
+    // Truma heartbeat, and the returning box is accepted with its old address.
+    const assigns = result.trumaEvents.filter(
+      (e) => e.kind === 'service' && e.sid === SID.ASSIGN_NAD,
+    );
+    expect(assigns).toEqual([]);
+  });
+
+  it('keeps asking for the absent box rather than giving up on it', () => {
+    // Read by Identifier goes to the broadcast NAD carrying a supplier and
+    // function id, and whichever device owns that function answers with its own
+    // address. That query is how a slave presents itself, and the master
+    // repeats it indefinitely - so a node that was offline can simply start
+    // answering again whenever it is ready.
+    const asks = result.linEvents.filter(
+      (e) =>
+        e.kind === 'frame' &&
+        e.id === LIN_ID.TP_MASTER_TO_SLAVE &&
+        e.data[0] === 0x7f &&
+        e.data[2] === SID.READ_BY_IDENTIFIER &&
+        e.data[6] === TRUMA_IDENTIFIER[2] &&
+        e.data[7] === TRUMA_IDENTIFIER[3],
+    );
+    const inOutage = (tMs: number) => tMs > outage.from + 1 && tMs < outage.to - 1;
+    expect(asks.filter((e) => inOutage(e.tMs)).length).toBeGreaterThan(5);
+    // ... and none of those were answered, because nothing was there.
+    expect(responsesFrom(TRUMA_NAD).filter((e) => inOutage(e.tMs))).toEqual([]);
+  });
+
+  it('finds two further Truma slaves besides the iNet box', () => {
+    // The same enumeration reveals the rest of the bus: three devices from one
+    // supplier, answering on NADs 0x01, 0x02 and 0x03. Only 0x03 is ours.
+    expect(responsesFrom(0x01).length).toBeGreaterThan(5);
+    expect(responsesFrom(0x02).length).toBeGreaterThan(5);
+    expect(TRUMA_NAD).toBe(0x03);
+  });
+});
+
+/**
+ * A cold bus coming to life, recorded 2026-10-18 just after midnight, with the
+ * Combi latched in error 632 after being asked by SMS to heat a dry boiler.
+ *
+ * Two things make this fixture worth keeping. It is the only recording that
+ * starts before the first byte and so measures how long a restart really takes
+ * to learn anything; and the error code it carries was independently reported
+ * as "632H" by the device's own SMS, which makes it a cross-check on our
+ * decoding rather than just a self-consistent story.
+ */
+describe('real capture: a cold start that finds the heater in error 632', () => {
+  const events = parseCapture(fixture('real-wake-and-error-632.lin')).events;
+  const result = replay(events);
+
+  const firstBufferAt = (cid: number) =>
+    result.trumaEvents.find((e) => e.kind === 'status-buffer' && e.buffer.cid === cid)?.tMs;
+
+  it('decodes ten minutes of live traffic without a single error', () => {
+    expect(result.stats.checksumBad).toBe(0);
+    expect(result.stats.transportProblems).toBe(0);
+    expect(result.stats.bytesDiscarded).toBe(0);
+  });
+
+  it('reads the error the device itself reported over SMS', () => {
+    // The operator received "632H" by text message. We arrive at 632 from the
+    // status buffer independently, which confirms both the field offset and
+    // errorCodeFromBytes on real hardware.
+    expect(result.state.settings.errorCode).toBe(632);
+    expect(errorCodeFromBytes(Uint8Array.from([632 % 100, Math.floor(632 / 100)]))).toBe(632);
+  });
+
+  it('reports the fault on the display frames too', () => {
+    expect(result.state.display.heatingStatus2).toMatchObject({ label: 'error' });
+    expect(result.state.display.cpPlusDisplayStatus).toMatchObject({ code: 0x60 });
+  });
+
+  it('holds the error for the whole window rather than clearing it', () => {
+    // An earlier capture caught an error clearing once the boiler cooled. This
+    // one does not clear at all: it is still latched ten minutes later, with
+    // the heating already commanded off, and the operator expected to need a
+    // power cycle. So a command that removes the cause does not clear a fault,
+    // and neither does time alone.
+    expect(result.state.settings.heatingMode).toMatchObject({ label: 'off' });
+    const span = events[events.length - 1]!.tMs - events[0]!.tMs;
+    expect(span).toBeGreaterThan(100_000);
+  });
+
+  it('learns the clock well before it learns the settings', () => {
+    // The measurement that justifies meta.settingsKnown being driven by the
+    // heating buffer alone: on this wake the clock arrived 19.5 s after the
+    // first byte and the settings buffer only at 39.8 s. For those 20 seconds
+    // every settings field is still null.
+    const clock = firstBufferAt(COMMAND_TIME.cid)!;
+    const settings = firstBufferAt(COMMAND_STATUS.cid)!;
+    expect(clock).toBeLessThan(settings);
+    expect(settings - clock).toBeGreaterThan(10_000);
+  });
+
+  it('does not claim to know the settings while only the clock has arrived', () => {
+    const settingsAt = firstBufferAt(COMMAND_STATUS.cid)!;
+    const early = replay(events.filter((e) => e.tMs < settingsAt - 1));
+    expect(early.state.settings.wallTime).not.toBeNull();
+    expect(early.state.meta.seenCids).toEqual([COMMAND_TIME.cid]);
+    expect(early.state.meta.settingsKnown).toBe(false);
+    expect(early.state.meta.lastSettingsTMs).toBeNull();
+    // The buffer did arrive; that is recorded separately.
+    expect(early.state.meta.lastBufferTMs).not.toBeNull();
+  });
+});
