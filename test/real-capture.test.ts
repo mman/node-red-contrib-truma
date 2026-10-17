@@ -1,0 +1,578 @@
+import { describe, expect, it } from 'vitest';
+import { parseCapture } from '../src/capture/format.js';
+import { replay } from '../src/replay.js';
+import { LIN_ID } from '../src/lin/pid.js';
+import { COMMAND_STATUS, COMMAND_TIME, decodeFieldsToObject } from '../src/truma/fields.js';
+import {
+  HEATING_MODE,
+  TARGET_TEMP_WATER_VALUES,
+  enumerate,
+  tempFromCode,
+} from '../src/truma/conversions.js';
+import { encodeStatusBuffer } from '../src/truma/statusbuffer.js';
+import { segment } from '../src/lin/transport.js';
+import { TRUMA_IDENTIFIER, TRUMA_NAD } from '../src/truma/decoder.js';
+import { randomChunks } from './helpers.js';
+import { fixture } from './helpers.js';
+
+/**
+ * A real capture: 55 seconds from a Truma CP Plus sitting idle, with a genuine
+ * iNet box answering on the bus. Recorded 2026-10-16 from a Raspberry Pi tapping
+ * /dev/serial0, with the panel showing no heating, no air conditioning and no
+ * water heating.
+ *
+ * This is the fixture that matters most. The synthetic ones state what we
+ * believe the protocol to be; this one states what it actually is.
+ */
+const CAPTURE = parseCapture(fixture('real-idle-inetbox.lin'));
+
+describe('real capture: idle CP Plus with an iNet box', () => {
+  const result = replay(CAPTURE.events);
+
+  it('was recorded from a real port, and says so', () => {
+    expect(CAPTURE.header.fields.port).toBe('/dev/serial0');
+    expect(CAPTURE.header.fields.baud).toBe('9600');
+    expect(CAPTURE.header.fields.note).toContain('idle');
+  });
+
+  it('decodes without a single error', () => {
+    // The whole point of the exercise. Real traffic, real breaks, real chunk
+    // boundaries, nothing fudged.
+    expect(result.stats.framesTotal).toBeGreaterThan(300);
+    expect(result.stats.checksumBad).toBe(0);
+    expect(result.stats.bytesDiscarded).toBe(0);
+    expect(result.stats.parityRejects).toBe(0);
+    expect(result.stats.transportProblems).toBe(0);
+    expect(result.trumaEvents.filter((e) => e.kind === 'problem')).toEqual([]);
+  });
+
+  it('leaves nothing unframed at the end', () => {
+    expect(result.pendingBytes).toBe(0);
+  });
+
+  it('sees the real iNet box answering', () => {
+    expect(result.state.meta.inetboxPresent).toBe(true);
+    const fromInetbox = result.trumaEvents.filter(
+      (e) => e.kind === 'service' && e.direction === 'from-inetbox' && e.forUs,
+    );
+    expect(fromInetbox.length).toBeGreaterThan(0);
+  });
+
+  it('reads the panel state the operator reported: everything idle', () => {
+    const { settings, display } = result.state;
+    expect(settings.targetTempRoom).toBeNull(); // no heating
+    expect(settings.targetTempWater).toBeNull(); // no water heating
+    expect(settings.heatingMode?.label).toBe('off');
+    expect(settings.elPowerLevel).toBe(0);
+    expect(settings.errorCode).toBe(0);
+    expect(display.ventMode?.label).toBe('off');
+  });
+
+  it('reads plausible temperatures that agree between the two sources', () => {
+    const { settings, display } = result.state;
+    // The status buffer and the display frames are independent paths through
+    // the protocol; agreeing to within a tenth is a strong correctness signal.
+    expect(settings.currentTempRoom).toBeGreaterThan(10);
+    expect(settings.currentTempRoom).toBeLessThan(20);
+    expect(Math.abs(settings.currentTempRoom! - display.currentTempRoom!)).toBeLessThan(1);
+    expect(Math.abs(settings.currentTempWater! - display.currentTempWater!)).toBeLessThan(1);
+    expect(display.voltage).toBeGreaterThan(11);
+    expect(display.voltage).toBeLessThan(15);
+  });
+
+  it('reads a wall clock that looks like a wall clock', () => {
+    // A clock decoded from the right offsets reads as a real time of day; from
+    // the wrong ones it would not.
+    expect(result.state.settings.wallTime).toMatch(/^\d{2}:\d{2}:\d{2}$/);
+    const [h, m, s] = result.state.settings.wallTime!.split(':').map(Number);
+    expect(h).toBeLessThan(24);
+    expect(m).toBeLessThan(60);
+    expect(s).toBeLessThan(60);
+  });
+
+  it('sees both the status and the clock command ids', () => {
+    expect(result.state.meta.seenCids).toContain(COMMAND_STATUS.cid);
+    expect(result.state.meta.seenCids).toContain(COMMAND_TIME.cid);
+  });
+
+  it('handles the headers the master left unanswered', () => {
+    const unanswered = result.linEvents.filter((e) => e.kind === 'unanswered-header');
+    expect(unanswered.length).toBeGreaterThan(5);
+    // All of them are the slave-to-master poll, which is what goes unanswered
+    // when nobody has anything queued.
+    expect(
+      unanswered.every((e) => e.kind === 'unanswered-header' && e.id === LIN_ID.TP_SLAVE_TO_MASTER),
+    ).toBe(true);
+  });
+
+  it('recognises the master’s idle slots rather than calling them errors', () => {
+    // All-0xFF transport frames are the bus at rest. Reading them as messages
+    // would mean an error report roughly once a second on any healthy bus.
+    const idle = result.trumaEvents.filter((e) => e.kind === 'idle-slot');
+    expect(idle.length).toBeGreaterThan(5);
+  });
+
+  it('carries air conditioning on frame 0x17, idle and holding its setpoint', () => {
+    // inetbox.py and the WomoLIN notes cover the heater only; this id is the
+    // air conditioner, worked out later from a capture that drove it by SMS.
+    // Here it is simply idle, which is why the payload never varies.
+    const frames = result.linEvents.filter((e) => e.kind === 'frame' && e.id === LIN_ID.AC_STATUS);
+    expect(frames.length).toBeGreaterThan(10);
+    expect(frames.every((f) => f.kind === 'frame' && f.checksumOk)).toBe(true);
+
+    const states = new Set(
+      result.trumaEvents
+        .filter((e) => e.kind === 'ac')
+        .map((e) => (e.kind === 'ac' ? `${e.fields.mode.label}/${e.fields.fanSpeed.label}` : '')),
+    );
+    expect([...states]).toEqual(['off/low']);
+
+    // The stored setpoint survives the unit being off, which is how we later
+    // noticed it changing when the panel was used.
+    const targets = new Set(
+      result.trumaEvents
+        .filter((e) => e.kind === 'ac')
+        .map((e) => (e.kind === 'ac' ? e.fields.targetTemp : null)),
+    );
+    expect([...targets]).toEqual([22]);
+  });
+
+  it('decodes identically however the bytes are re-chunked', () => {
+    // The capture preserves the kernel's real chunk boundaries; re-splitting
+    // them must not change a thing.
+    const shape = (events: unknown[]) =>
+      JSON.stringify(events, (key, value) =>
+        key === 'tMs' || key === 'headerTMs' || key === 'dataStartTMs'
+          ? undefined
+          : value instanceof Uint8Array
+            ? Array.from(value)
+            : value,
+      );
+    const reference = shape(result.linEvents);
+    for (const rechunk of [
+      { mode: 'fixed' as const, size: 1 },
+      { mode: 'fixed' as const, size: 5 },
+      { mode: 'fixed' as const, size: 128 },
+      { mode: 'random' as const, seed: 11 },
+      { mode: 'random' as const, seed: 2026 },
+    ]) {
+      expect(shape(replay(CAPTURE.events, { rechunk }).linEvents), JSON.stringify(rechunk)).toBe(
+        reference,
+      );
+    }
+  });
+
+  it('survives byte-at-a-time delivery with no loss', () => {
+    const bytes = CAPTURE.events
+      .filter((e) => e.kind === 'rx')
+      .flatMap((e) => Array.from((e as { bytes: Uint8Array }).bytes));
+    const chunked = randomChunks(Uint8Array.from(bytes), 7).map((b, i) => ({
+      kind: 'rx' as const,
+      tMs: i,
+      bytes: b,
+    }));
+    const again = replay(chunked);
+    expect(again.stats.framesTotal).toBe(result.stats.framesTotal);
+    expect(again.stats.checksumBad).toBe(0);
+  });
+});
+
+/**
+ * Segments cut from a 12-minute panel walkthrough recorded 2026-10-17, in which
+ * the operator worked through heating, water and air conditioning by hand. The
+ * fixture notes record what was set; these tests assert that the decoder agrees
+ * with what the human did.
+ */
+describe('real capture: panel walkthrough', () => {
+  it('follows the room target from off to 21 °C and then to 23 °C', () => {
+    // A transition rather than a steady state: watching a field move is what
+    // pins its offset down, and it is what a single snapshot cannot show.
+    const result = replay(parseCapture(fixture('real-heat-eco-21-then-23.lin')).events);
+    const targets: (number | null)[] = [];
+    for (const e of result.trumaEvents) {
+      if (e.kind !== 'status-buffer' || e.buffer.cid !== COMMAND_STATUS.cid) continue;
+      const t = tempFromCode(
+        decodeFieldsToObject(COMMAND_STATUS, e.buffer.payload).target_temp_room as number,
+      );
+      if (targets.at(-1) !== t) targets.push(t);
+    }
+    // The window opens just after the setpoint was first dialled in, so the
+    // preceding "off" lives in the idle fixture rather than this one.
+    expect(targets).toEqual([21, 23]);
+    expect(result.state.settings.heatingMode?.label).toBe('eco');
+    expect(result.state.settings.targetTempWater).toBeNull();
+  });
+
+  it('shows the burner changing state as the heating starts', () => {
+    // operating_status moved 0x02 -> 0x06 -> 0x07 as the burner lit. None of
+    // those three values appear in inetbox.py's table, which lists 0, 1, 4, 5.
+    const result = replay(parseCapture(fixture('real-heat-eco-21-then-23.lin')).events);
+    const seen = new Set<number>();
+    for (const e of result.trumaEvents) {
+      if (e.kind !== 'status-buffer' || e.buffer.cid !== COMMAND_STATUS.cid) continue;
+      seen.add(decodeFieldsToObject(COMMAND_STATUS, e.buffer.payload).operating_status as number);
+    }
+    expect(seen.size).toBeGreaterThan(1);
+    expect([...seen].every((v) => [0x02, 0x06, 0x07].includes(v))).toBe(true);
+  });
+
+  it('follows the water target through 40 °C and 60 °C', () => {
+    const result = replay(parseCapture(fixture('real-water-40-60.lin')).events);
+    const targets = new Set<number | null>();
+    for (const e of result.trumaEvents) {
+      if (e.kind !== 'status-buffer' || e.buffer.cid !== COMMAND_STATUS.cid) continue;
+      const fields = decodeFieldsToObject(COMMAND_STATUS, e.buffer.payload);
+      targets.add(tempFromCode(fields.target_temp_water as number));
+    }
+    // Both documented water setpoints appear, and they are values the CP Plus
+    // is known to accept.
+    expect(targets.has(40)).toBe(true);
+    expect(targets.has(60)).toBe(true);
+    for (const t of targets) {
+      if (t !== null) expect(TARGET_TEMP_WATER_VALUES).toContain(t);
+    }
+  });
+
+  it('sees a heating mode that inetbox.py does not document', () => {
+    // The operator cycled through a third mode beyond off/eco/boost.
+    const result = replay(parseCapture(fixture('real-heat-high-boost.lin')).events);
+    const modes = new Set<number>();
+    for (const e of result.trumaEvents) {
+      if (e.kind !== 'status-buffer' || e.buffer.cid !== COMMAND_STATUS.cid) continue;
+      modes.add(decodeFieldsToObject(COMMAND_STATUS, e.buffer.payload).heating_mode as number);
+    }
+    expect(modes.has(0x01)).toBe(true); // eco
+    expect(modes.has(0x0a)).toBe(true); // boost, per inetbox.py
+    expect(modes.has(0x0b)).toBe(true); // the newly observed one
+  });
+
+  describe('air conditioning, which no prior project documents', () => {
+    const result = replay(parseCapture(fixture('real-ac-on-23.lin')).events);
+    const framesOf = (id: number) =>
+      result.linEvents.filter((e) => e.kind === 'frame' && e.id === id && e.checksumOk);
+
+    it('carries the AC setpoint in frame 0x17, and it reaches 23.0 °C', () => {
+      // The operator set the air conditioning to cool at 23 °C. Read as a
+      // little-endian deci-Kelvin pair, bytes 2-3 say exactly that.
+      const setpoints = new Set(
+        framesOf(0x17).map((f) =>
+          f.kind === 'frame' ? tempFromCode(f.data[2]! | (f.data[3]! << 8)) : null,
+        ),
+      );
+      expect(setpoints.has(23)).toBe(true);
+      // And it was 22.0 before the change, so the field tracks the panel.
+      expect(setpoints.has(22)).toBe(true);
+    });
+
+    it('emits frame 0x08 only in bursts, when something changes', () => {
+      const bursts = framesOf(0x08);
+      expect(bursts.length).toBeGreaterThan(0);
+      // Far rarer than the continuously broadcast status frame.
+      expect(bursts.length).toBeLessThan(framesOf(0x17).length / 4);
+    });
+
+    it('agrees between 0x08 and 0x17 on the setpoint and mode bytes', () => {
+      // 0x08's first four bytes are 0x17's bytes 2-5, which is what ties the
+      // two frames to the same subsystem.
+      const seenIn17 = new Set(
+        framesOf(0x17).map((f) =>
+          f.kind === 'frame' ? Array.from(f.data.subarray(2, 6)).join(',') : '',
+        ),
+      );
+      for (const f of framesOf(0x08)) {
+        if (f.kind !== 'frame') continue;
+        expect(seenIn17).toContain(Array.from(f.data.subarray(0, 4)).join(','));
+      }
+    });
+
+    it('recovers from a genuine single-frame corruption on the real bus', () => {
+      // This segment contains one frame that failed its checksum - a real bit
+      // error over twelve minutes of traffic. The framer must report it and
+      // carry straight on, which is the whole reason resynchronisation matters.
+      expect(result.stats.checksumBad).toBe(1);
+      expect(result.stats.bytesDiscarded).toBe(0);
+      expect(result.stats.framesTotal).toBeGreaterThan(600);
+      expect(result.state.meta.inetboxPresent).toBe(true);
+    });
+  });
+});
+
+/**
+ * The control path, captured from a real iNet box on 2026-10-17.
+ *
+ * The operator sent their box three SMS commands. Each one made the box set the
+ * 0x18 flag to 0xFF, the CP Plus ask for an upload with service 0xBA, and the
+ * box answer on 0x3D. That exchange is the only part of the protocol this
+ * project cannot exercise for itself without transmitting, so these fixtures
+ * are what a future write path gets built against.
+ *
+ * Each command produces not one buffer but four, in a fixed order: an
+ * undocumented 0x36, the settings buffer 0x32, that same 0x32 again, and an
+ * undocumented 0x34. Both unknown ids carry the water setpoint, so they look
+ * boiler-related, but their layouts have not been worked out.
+ */
+describe('real capture: the control path, driven by SMS', () => {
+  const FIXTURES = [
+    'real-sms-upload-eco-40',
+    'real-sms-upload-high-60',
+    'real-sms-upload-off',
+  ] as const;
+
+  const load = (name: string) => replay(parseCapture(fixture(`${name}.lin`)).events);
+
+  const uploadsIn = (name: string) =>
+    load(name).trumaEvents.filter(
+      (e): e is Extract<typeof e, { kind: 'status-buffer' }> =>
+        e.kind === 'status-buffer' && e.direction === 'from-inetbox',
+    );
+
+  /** The settings buffer, which the box sends twice; they are identical. */
+  const settingsUpload = (name: string) => {
+    const settings = uploadsIn(name).filter((e) => e.buffer.cid === COMMAND_STATUS.cidWrite);
+    expect(settings.length, `${name}: the box sends the settings buffer twice`).toBe(2);
+    expect(Array.from(settings[0]!.buffer.payload)).toEqual(
+      Array.from(settings[1]!.buffer.payload),
+    );
+    return settings[0]!;
+  };
+
+  it('announces an update on frame 0x18 before uploading', () => {
+    const result = load('real-sms-upload-eco-40');
+    // 0xFE is "waiting for updates"; 0xFF is "I have something for you".
+    const firstReady = result.trumaEvents.findIndex(
+      (e) => e.kind === 'data-pending' && e.updateReady,
+    );
+    const firstUpload = result.trumaEvents.findIndex(
+      (e) => e.kind === 'status-buffer' && e.direction === 'from-inetbox',
+    );
+    expect(firstReady).toBeGreaterThanOrEqual(0);
+    expect(firstReady).toBeLessThan(firstUpload);
+  });
+
+  it('uploads four buffers per command, in a fixed order', () => {
+    for (const name of FIXTURES) {
+      expect(
+        uploadsIn(name).map((e) => e.buffer.cid),
+        name,
+      ).toEqual([0x36, COMMAND_STATUS.cidWrite, COMMAND_STATUS.cidWrite, 0x34]);
+    }
+  });
+
+  it('uses two command ids that inetbox.py does not know', () => {
+    // Neither 0x34 nor 0x36 is in inetbox.py, which knows 0x33, 0x3D and 0x15.
+    // 0x34 has since been decoded as the air-conditioning buffer; 0x36 has not,
+    // so it still reports an unknown layout rather than being forced into a
+    // guess. Both carry the water setpoint, at different offsets.
+    for (const cid of [0x34, 0x36]) {
+      const found = uploadsIn('real-sms-upload-high-60').filter((e) => e.buffer.cid === cid);
+      expect(found).toHaveLength(1);
+      expect(found[0]!.buffer.checksumOk).toBe(true);
+      expect(Buffer.from(found[0]!.buffer.payload).toString('hex')).toContain('020d');
+    }
+    const uploads = uploadsIn('real-sms-upload-high-60');
+    expect(uploads.find((e) => e.buffer.cid === 0x34)!.buffer.spec?.name).toBe('air conditioning');
+    expect(
+      uploads.find((e) => e.buffer.cid === 0x36)!.buffer.spec,
+      'cid 0x36 is still undecoded',
+    ).toBeUndefined();
+  });
+
+  it('uploads a write-form buffer carrying exactly what the SMS asked for', () => {
+    // SMS: fan ECO, water ECO (40 °C), room 19 °C.
+    const { buffer } = settingsUpload('real-sms-upload-eco-40');
+    expect(buffer.form).toBe('write');
+    expect(buffer.checksumOk).toBe(true);
+    expect(buffer.length).toBe(COMMAND_STATUS.writeLen);
+
+    const f = decodeFieldsToObject(COMMAND_STATUS, buffer.payload);
+    expect(tempFromCode(f.target_temp_room as number)).toBe(19);
+    expect(tempFromCode(f.target_temp_water as number)).toBe(40);
+    expect(f.heating_mode).toBe(0x01);
+    expect(f.energy_mix).toBe(0b01);
+    expect(f.el_power_level).toBe(0);
+  });
+
+  it('proves heating mode 0x0A is "high", correcting inetbox.py', () => {
+    // The operator's SMS named the fan level HIGH, and this is the buffer the
+    // box uploaded in response. No recollection is involved: the command and
+    // the resulting byte are both on the record.
+    const f = decodeFieldsToObject(
+      COMMAND_STATUS,
+      settingsUpload('real-sms-upload-high-60').buffer.payload,
+    );
+    expect(f.heating_mode).toBe(0x0a);
+    expect(enumerate(HEATING_MODE, f.heating_mode as number).label).toBe('high');
+    expect(tempFromCode(f.target_temp_water as number)).toBe(60);
+  });
+
+  it('uploads an all-off buffer when the SMS switches everything off', () => {
+    const f = decodeFieldsToObject(
+      COMMAND_STATUS,
+      settingsUpload('real-sms-upload-off').buffer.payload,
+    );
+    expect(tempFromCode(f.target_temp_room as number)).toBeNull();
+    expect(tempFromCode(f.target_temp_water as number)).toBeNull();
+    expect(f.heating_mode).toBe(0);
+  });
+
+  it('advances the command counter across uploads, by more than one', () => {
+    // Every buffer the CP Plus pushes carries counter 0; the box's uploads
+    // carry an increasing one, and the steps are irregular. An implementation
+    // must carry the value forward rather than assume it increments by one.
+    const counters = FIXTURES.flatMap((n) => uploadsIn(n).map((e) => e.buffer.commandCounter));
+    expect(counters).toEqual([1, 2, 5, 7, 8, 9, 12, 13, 14, 15, 18, 22]);
+    for (let i = 1; i < counters.length; i += 1) {
+      expect(counters[i]!).toBeGreaterThan(counters[i - 1]!);
+    }
+  });
+
+  it('rebuilds the exact frames the real iNet box put on the wire', () => {
+    // The decisive test for writing. Take what the box uploaded, re-encode the
+    // buffer and re-segment it with our own code, then compare against the
+    // frames actually observed. If these match, a transmit path built on this
+    // code would be byte-correct - established without transmitting anything.
+    for (const name of FIXTURES) {
+      const result = load(name);
+
+      // Group the box's transport frames into messages: a first frame opens
+      // one, consecutive frames continue it.
+      const messages: number[][][] = [];
+      for (const e of result.linEvents) {
+        if (e.kind !== 'frame' || e.id !== LIN_ID.TP_SLAVE_TO_MASTER) continue;
+        const data = Array.from(e.data);
+        if (data[0] !== TRUMA_NAD) continue;
+        const pci = data[1]! & 0xf0;
+        if (pci === 0x10) messages.push([data]);
+        else if (pci === 0x20 && messages.length > 0) messages.at(-1)!.push(data);
+      }
+
+      const uploads = uploadsIn(name);
+      expect(messages.length, `${name}: one segmented message per uploaded buffer`).toBe(
+        uploads.length,
+      );
+
+      uploads.forEach((upload, i) => {
+        const rebuilt = segment(
+          TRUMA_NAD,
+          upload.sid,
+          Uint8Array.from([
+            ...TRUMA_IDENTIFIER.subarray(2),
+            ...encodeStatusBuffer({
+              cid: upload.buffer.cid,
+              commandCounter: upload.buffer.commandCounter,
+              payload: upload.buffer.payload,
+            }),
+          ]),
+        ).map((f) => Array.from(f));
+        expect(rebuilt, `${name}: message ${i}`).toEqual(messages[i]);
+      });
+    }
+  });
+});
+
+/**
+ * The three water temperature levels, set from the panel on 2026-10-17.
+ *
+ * The CP Plus offers water as eco / hot / boost rather than as a temperature.
+ * inetbox.py maps those to 40, 60 and 200 °C; only 40 and 60 had ever been seen
+ * on a real bus here, so 200 was taken on trust. This fixture settles it.
+ */
+describe('real capture: the three water temperature levels', () => {
+  const result = replay(parseCapture(fixture('real-water-levels.lin')).events);
+
+  const waterTargets = () => {
+    const seen: (number | null)[] = [];
+    for (const e of result.trumaEvents) {
+      if (e.kind !== 'status-buffer' || e.buffer.cid !== COMMAND_STATUS.cid) continue;
+      const t = tempFromCode(
+        decodeFieldsToObject(COMMAND_STATUS, e.buffer.payload).target_temp_water as number,
+      );
+      if (seen.at(-1) !== t) seen.push(t);
+    }
+    return seen;
+  };
+
+  it('steps through boost, hot and eco exactly as the panel labels them', () => {
+    // The window opens on the first buffer after boost was selected, so the
+    // preceding "off" is outside it.
+    expect(waterTargets()).toEqual([200, 60, 40, null]);
+  });
+
+  it('confirms every documented water setpoint, 200 °C included', () => {
+    // 200 °C is plainly not a temperature the boiler reaches; it is the code
+    // the panel uses for boost. Worth confirming before anything writes it.
+    for (const target of waterTargets()) {
+      if (target !== null) expect(TARGET_TEMP_WATER_VALUES).toContain(target);
+    }
+    expect(waterTargets()).toContain(200);
+  });
+
+  it('decodes cleanly', () => {
+    expect(result.stats.checksumBad).toBe(0);
+    expect(result.stats.transportProblems).toBe(0);
+  });
+});
+
+/**
+ * The three heating fan levels, set from the panel on 2026-10-17.
+ *
+ * The operator cycled eco -> high -> boost -> high -> eco. That sequence is a
+ * palindrome, so whichever value sits in the middle is boost no matter what
+ * order anyone remembers - which is what makes this fixture decisive rather
+ * than merely suggestive.
+ */
+describe('real capture: the three heating fan levels', () => {
+  const result = replay(parseCapture(fixture('real-fan-levels.lin')).events);
+
+  const modeSequence = () => {
+    const seen: number[] = [];
+    for (const e of result.trumaEvents) {
+      if (e.kind !== 'status-buffer' || e.buffer.cid !== COMMAND_STATUS.cid) continue;
+      const mode = decodeFieldsToObject(COMMAND_STATUS, e.buffer.payload).heating_mode as number;
+      if (seen.at(-1) !== mode) seen.push(mode);
+    }
+    return seen;
+  };
+
+  it('steps through the fan levels and back again', () => {
+    expect(modeSequence()).toEqual([0x00, 0x01, 0x0a, 0x0b, 0x0a, 0x01, 0x00]);
+  });
+
+  it('puts boost in the middle of the palindrome, which identifies it', () => {
+    const seq = modeSequence();
+    // Mirror-symmetric, so the centre value is boost whatever order the
+    // operator recalls. Established without relying on anyone's memory.
+    expect(seq).toEqual([...seq].reverse());
+    expect(seq[Math.floor(seq.length / 2)]).toBe(0x0b);
+  });
+
+  it('labels the levels as the panel does, contradicting inetbox.py', () => {
+    const label = (code: number) => enumerate(HEATING_MODE, code).label;
+    expect(label(0x00)).toBe('off');
+    expect(label(0x01)).toBe('eco');
+    expect(label(0x0a)).toBe('high'); // inetbox.py says "boost" here; it is wrong
+    expect(label(0x0b)).toBe('boost');
+    expect([...modeSequence()].every((m) => enumerate(HEATING_MODE, m).known)).toBe(true);
+  });
+
+  it('shows the target being raised, which the panel required for boost', () => {
+    // The operator found boost unavailable at 17 °C and had to raise the
+    // setpoint to 23 °C first. Writing a mode may therefore not be independent
+    // of the target - something a write path has to establish before relying
+    // on it.
+    const targets: (number | null)[] = [];
+    for (const e of result.trumaEvents) {
+      if (e.kind !== 'status-buffer' || e.buffer.cid !== COMMAND_STATUS.cid) continue;
+      const t = tempFromCode(
+        decodeFieldsToObject(COMMAND_STATUS, e.buffer.payload).target_temp_room as number,
+      );
+      if (targets.at(-1) !== t) targets.push(t);
+    }
+    expect(targets).toEqual([17, 23, null]);
+  });
+
+  it('decodes cleanly', () => {
+    expect(result.stats.checksumBad).toBe(0);
+    expect(result.stats.transportProblems).toBe(0);
+  });
+});
