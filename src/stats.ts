@@ -27,6 +27,12 @@ import type { TrumaEvent } from './truma/decoder.js';
 export const LATENCY_BUCKETS_MS: readonly number[] = [0.5, 1, 2, 3, 5, 8, 12, 20, 50];
 
 /** Buckets for the gap between consecutive frames, in milliseconds. */
+/**
+ * How many individual samples a histogram keeps for percentile calculation.
+ * Ten thousand is ample for a stable estimate and costs well under a megabyte.
+ */
+export const MAX_RETAINED_SAMPLES = 10_000;
+
 export const GAP_BUCKETS_MS: readonly number[] = [10, 25, 50, 100, 250, 500, 1000, 5000, 15000];
 
 export class Histogram {
@@ -35,8 +41,15 @@ export class Histogram {
   private min = Number.POSITIVE_INFINITY;
   private max = Number.NEGATIVE_INFINITY;
   private n = 0;
-  /** Every sample, so that percentiles are exact rather than interpolated. */
+  /**
+   * Retained samples, for exact percentiles. Capped, because a node left
+   * running in a vehicle feeds this for weeks: at the observed slot rate an
+   * uncapped array grows by roughly 200 MiB a week and eventually exhausts a
+   * Raspberry Pi. Past the cap, samples are kept by reservoir sampling so the
+   * distribution stays representative rather than frozen at startup.
+   */
   private samples: number[] = [];
+  private sorted?: number[];
 
   constructor(readonly buckets: readonly number[]) {
     this.counts = new Array(buckets.length + 1).fill(0);
@@ -50,11 +63,25 @@ export class Histogram {
     this.n += 1;
     if (value < this.min) this.min = value;
     if (value > this.max) this.max = value;
-    this.samples.push(value);
+    this.sorted = undefined;
+
+    if (this.samples.length < MAX_RETAINED_SAMPLES) {
+      this.samples.push(value);
+      return;
+    }
+    // Reservoir sampling: each of the n samples seen so far has an equal
+    // chance of being among those retained.
+    const slot = Math.floor(Math.random() * this.n);
+    if (slot < MAX_RETAINED_SAMPLES) this.samples[slot] = value;
   }
 
   get count(): number {
     return this.n;
+  }
+
+  /** How many individual samples are retained for percentile calculation. */
+  get retained(): number {
+    return this.samples.length;
   }
 
   get mean(): number | null {

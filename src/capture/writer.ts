@@ -23,6 +23,13 @@ export interface CaptureWriterOptions {
   maxBytes?: number;
   /** How often to sample event loop delay. Zero disables it. */
   loopSampleMs?: number;
+  /**
+   * Called when the underlying stream fails - a missing directory, a full or
+   * read-only card, an I/O error mid-capture. Without a listener Node emits an
+   * unhandled 'error' event, which in Node-RED is an uncaughtException that
+   * takes the whole instance down.
+   */
+  onError?: (err: Error) => void;
 }
 
 export class CaptureWriter {
@@ -30,6 +37,8 @@ export class CaptureWriter {
   private readonly loopHistogram?: IntervalHistogram;
   private loopTimer?: ReturnType<typeof setInterval>;
   private closed = false;
+  /** Set once the stream has failed; no further writes are attempted. */
+  private failed?: Error;
   /** Timestamp of the most recent event, used to place generated notes. */
   private lastTMs = 0;
 
@@ -40,6 +49,14 @@ export class CaptureWriter {
 
   constructor(private readonly options: CaptureWriterOptions) {
     this.stream = createWriteStream(options.path, { flags: 'w' });
+    this.stream.on('error', (err: Error) => {
+      // Stop writing rather than keep throwing, and let the caller decide what
+      // to do. A capture is a diagnostic; losing it must never take the
+      // process with it.
+      this.failed = err;
+      this.closed = true;
+      options.onError?.(err);
+    });
     this.writeLines(formatHeader(options.fields ?? {}));
 
     const sampleMs = options.loopSampleMs ?? 1000;
@@ -87,11 +104,22 @@ export class CaptureWriter {
     this.stream.write(`${lines.join('\n')}\n`);
   }
 
+  /** The error that stopped this capture, if any. */
+  get error(): Error | undefined {
+    return this.failed;
+  }
+
   async close(): Promise<void> {
-    if (this.closed) return;
-    this.closed = true;
     if (this.loopTimer) clearInterval(this.loopTimer);
     this.loopHistogram?.disable();
+    if (this.closed) {
+      // Already closed, or stopped by a stream error. Release the handle
+      // without writing anything further.
+      this.closed = true;
+      await new Promise<void>((resolve) => this.stream.end(() => resolve()));
+      return;
+    }
+    this.closed = true;
     if (this.truncated) {
       this.stream.write(`# truncated: stopped at the ${this.options.maxBytes}-byte limit\n`);
     }

@@ -15,7 +15,7 @@ import { parseArgs } from 'node:util';
 import { CaptureStats, renderStats } from './stats.js';
 import { CaptureWriter } from './capture/writer.js';
 import { LinBus } from './bus.js';
-import { LIN_BAUD_RATE, listPorts } from './serial.js';
+import { LIN_BAUD_RATE, createPort, listPorts } from './serial.js';
 import { formatCapture, type CaptureEvent } from './capture/format.js';
 import { readCapture } from './capture/reader.js';
 import { importPylog } from './capture/import-pylog.js';
@@ -139,13 +139,25 @@ export async function runCli(argv: string[], io: CliIO = consoleIO): Promise<num
     return command === undefined && !values.help ? 2 : 0;
   }
 
+  /** Parse a numeric option, refusing anything that is not a usable number. */
+  const positive = (raw: string | undefined, name: string, max = Number.MAX_SAFE_INTEGER) => {
+    if (raw === undefined) return undefined;
+    const value = Number(raw);
+    if (!Number.isFinite(value) || value <= 0 || value > max) {
+      throw new Error(`${name} wants a positive number, got "${raw}"`);
+    }
+    return value;
+  };
+
   let options: Options;
   try {
     options = {
       port: values.port ?? '/dev/serial0',
-      baud: values.baud ? Number.parseInt(values.baud, 10) : LIN_BAUD_RATE,
-      seconds: values.seconds ? Number.parseFloat(values.seconds) : undefined,
-      maxBytes: values['max-bytes'] ? Number.parseInt(values['max-bytes'], 10) : undefined,
+      baud: positive(values.baud, '--baud') ?? LIN_BAUD_RATE,
+      // Capped so the value still fits a timer; beyond that setTimeout
+      // overflows and fires immediately, which looks like an instant failure.
+      seconds: positive(values.seconds, '--seconds', 2_000_000),
+      maxBytes: positive(values['max-bytes'], '--max-bytes'),
       note: values.note,
       json: values.json,
       rechunk: parseRechunk(values.rechunk),
@@ -366,9 +378,26 @@ async function cmdCapture(path: string | undefined, options: Options, io: CliIO)
     return 2;
   }
   const seconds = options.seconds ?? 60;
+
+  // Opening the writer truncates the target, so prove the port works first.
+  // Otherwise a typo in -p, or inetbox.py already holding the device, destroys
+  // whatever capture the file used to contain.
+  const probePort = createPort({ path: options.port, baudRate: options.baud, lowLatency: true });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      probePort.open((err) => (err ? reject(err) : resolve()));
+    });
+  } catch (err) {
+    io.err(`cannot open ${options.port}: ${err instanceof Error ? err.message : err}`);
+    io.err('nothing was written, so any existing capture at that path is intact');
+    return 1;
+  }
+  await new Promise<void>((resolve) => probePort.close(() => resolve()));
+
   const writer = new CaptureWriter({
     path,
     maxBytes: options.maxBytes,
+    onError: (err) => io.err(`capture failed: ${err.message}`),
     fields: {
       port: options.port,
       baud: options.baud,
@@ -453,6 +482,9 @@ async function cmdSniff(options: Options, io: CliIO): Promise<number> {
 
 /** Load a capture and apply the --from/--to window. */
 async function loadWindowed(path: string, options: Options): Promise<CaptureEvent[]> {
+  if (options.from !== undefined && options.to !== undefined && options.from > options.to) {
+    throw new Error(`--from ${options.from} is after --to ${options.to}`);
+  }
   const { events } = await readCapture(path);
   return events.filter(
     (e) =>
@@ -603,6 +635,15 @@ async function cmdImport(
     events,
   );
 
+  if (events.length === 0) {
+    io.err(`${summary}`);
+    io.err(
+      `nothing was converted - check that ${input} is really a ${kind} log, and for womolin` +
+        ' that --first/--last match its column layout',
+    );
+    return 1;
+  }
+
   if (output) {
     writeFileSync(output, text_);
     io.err(`${summary} -> ${output}`);
@@ -644,10 +685,16 @@ async function cmdTrim(
 }
 
 if (require.main === module) {
+  // Set the exit code and let Node exit naturally once stdout has drained.
+  // process.exit() discards whatever is still buffered, which silently
+  // truncates output piped into less, jq or a file - the worst failure mode
+  // for a diagnostic tool whose output ends up in bug reports.
   runCli(process.argv.slice(2))
-    .then((code) => process.exit(code))
+    .then((code) => {
+      process.exitCode = code;
+    })
     .catch((err: unknown) => {
       process.stderr.write(`${err instanceof Error ? err.stack : String(err)}\n`);
-      process.exit(1);
+      process.exitCode = 1;
     });
 }

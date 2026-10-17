@@ -457,3 +457,56 @@ describe('sniff', () => {
     expect(io.stdout).toContain('target room        21.5°C');
   });
 });
+
+describe('regressions found by adversarial review', () => {
+  it('does not destroy an existing capture when the port cannot be opened', async () => {
+    // The file is the target of `capture`, and opening it truncates. Proving
+    // the port works first is what keeps a typo in -p from erasing hours of
+    // recording.
+    const dir = tmp();
+    const path = join(dir, 'precious.lin');
+    const original = readFileSync(join(FIXTURES, 'real-idle-inetbox.lin'), 'utf8');
+    writeFileSync(path, original);
+
+    usePorts({ openError: new Error('ENOENT: no such file or directory') });
+    const io = capture();
+    expect(await runCli(['capture', path, '-p', '/dev/nope', '-s', '1'], io)).toBe(1);
+    expect(io.stderr).toContain('intact');
+    expect(readFileSync(path, 'utf8')).toBe(original);
+  });
+
+  it('reports failure when an import converts nothing', async () => {
+    // Exit 0 on a header-only output would tell a script the conversion worked.
+    const dir = tmp();
+    const input = join(dir, 'not-a-log.txt');
+    writeFileSync(input, 'this is not a truma log at all\njust some prose\n');
+    const io = capture();
+    expect(await runCli(['import', 'pylog', input, join(dir, 'out.lin')], io)).toBe(1);
+    expect(io.stderr).toContain('nothing was converted');
+  });
+
+  it('rejects an inverted time window instead of returning nothing', async () => {
+    const io = capture();
+    expect(
+      await runCli(
+        ['decode', join(FIXTURES, 'real-idle-inetbox.lin'), '--from', '5000', '--to', '1000'],
+        io,
+      ),
+    ).toBe(1);
+    expect(io.stderr).toMatch(/--from .* is after --to/);
+  });
+
+  it('rejects numeric options that are not usable numbers', async () => {
+    for (const args of [
+      ['capture', 'x.lin', '-s', 'abc'],
+      ['capture', 'x.lin', '-b', 'abc'],
+      ['capture', 'x.lin', '--max-bytes', '0'],
+      // Large enough to overflow a 32-bit timer, which would fire immediately.
+      ['capture', 'x.lin', '-s', '3000000'],
+    ]) {
+      const io = capture();
+      expect(await runCli(args, io), args.join(' ')).toBe(2);
+      expect(io.stderr).toMatch(/wants a positive number/);
+    }
+  });
+});

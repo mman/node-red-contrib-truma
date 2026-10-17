@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { replay, type ReplayStep } from '../src/replay.js';
-import { CaptureStats, Histogram } from '../src/stats.js';
+import { CaptureStats, Histogram, MAX_RETAINED_SAMPLES } from '../src/stats.js';
 import { LIN_ID } from '../src/lin/pid.js';
 import type { CaptureEvent } from '../src/capture/format.js';
 import { pacedCapture, sessionBytes, wireFrame, wireHeader } from './session.js';
@@ -196,5 +196,34 @@ describe('CaptureStats', () => {
     expect(stats.durationMs).toBeNull();
     expect(stats.framesPerSecond).toBeNull();
     expect(stats.checksumErrorRate).toBeNull();
+  });
+});
+
+describe('Histogram memory, for a node left running for weeks', () => {
+  it('bounds the samples it retains', () => {
+    // Unbounded, this grew by roughly 200 MiB a week at the observed slot rate
+    // and eventually exhausted a Raspberry Pi.
+    const h = new Histogram([1, 10]);
+    for (let i = 0; i < MAX_RETAINED_SAMPLES * 3; i += 1) h.add(i % 100);
+    expect(h.count).toBe(MAX_RETAINED_SAMPLES * 3);
+    expect(h.retained).toBeLessThanOrEqual(MAX_RETAINED_SAMPLES);
+  });
+
+  it('still reports exact counts, min, max and mean once capped', () => {
+    // Only the percentiles become estimates; everything derived from the
+    // running totals stays exact.
+    const h = new Histogram([50]);
+    for (let i = 1; i <= MAX_RETAINED_SAMPLES * 2; i += 1) h.add(i);
+    expect(h.minimum).toBe(1);
+    expect(h.maximum).toBe(MAX_RETAINED_SAMPLES * 2);
+    expect(h.mean).toBeCloseTo((MAX_RETAINED_SAMPLES * 2 + 1) / 2, 5);
+    expect(h.counts.reduce((a, b) => a + b, 0)).toBe(MAX_RETAINED_SAMPLES * 2);
+  });
+
+  it('keeps percentiles exact below the cap', () => {
+    const h = new Histogram([10]);
+    for (let i = 1; i <= 100; i += 1) h.add(i);
+    expect(h.percentile(50)).toBe(50);
+    expect(h.percentile(99)).toBe(99);
   });
 });

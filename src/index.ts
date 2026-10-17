@@ -237,23 +237,46 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
         return;
       }
 
-      reconnectDelay = RECONNECT_MIN_MS;
-      if (settings.captureFile) {
-        writer = new CaptureWriter({
-          path: settings.captureFile,
-          fields: {
-            port: settings.port,
-            baud: settings.baud,
-            mode: 'passive',
-            started: new Date().toISOString(),
-            clock: 'hrtime-monotonic, ms since started',
-            tool: 'node-red-contrib-truma',
-            note: 'recorded by a Node-RED flow',
-          },
-        });
-        node.log(`recording raw traffic to ${settings.captureFile}`);
+      // A redeploy or a node close can land inside the await above. If it did,
+      // this bus is already orphaned: close it rather than wiring it up, or
+      // the port stays open and unreachable and the next deploy cannot have it.
+      if (closed || bus !== next) {
+        await next.close().catch(() => undefined);
+        return;
       }
+
+      reconnectDelay = RECONNECT_MIN_MS;
+      startCapture();
       status('yellow', 'ring', 'waiting for the bus');
+    };
+
+    /**
+     * Open the capture file once, on the first successful connection.
+     *
+     * Deliberately not per connection: the writer truncates on open, so
+     * recreating it on every reconnect would throw away everything recorded so
+     * far and leak the previous file handle and its sampling timer. A flapping
+     * port would do that every few seconds.
+     */
+    const startCapture = () => {
+      if (!settings.captureFile || writer) return;
+      writer = new CaptureWriter({
+        path: settings.captureFile,
+        fields: {
+          port: settings.port,
+          baud: settings.baud,
+          mode: 'passive',
+          started: new Date().toISOString(),
+          clock: 'hrtime-monotonic, ms since started',
+          tool: 'node-red-contrib-truma',
+          note: 'recorded by a Node-RED flow',
+        },
+        onError: (err) => {
+          node.error(`capture to ${settings.captureFile} failed: ${err.message}`);
+          writer = undefined;
+        },
+      });
+      node.log(`recording raw traffic to ${settings.captureFile}`);
     };
 
     const scheduleReconnect = (why: string) => {
