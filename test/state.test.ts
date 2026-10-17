@@ -69,6 +69,27 @@ describe('applyEvents', () => {
     expect(state.display.cpPlusDisplayStatus).toMatchObject({ label: 'heating on' });
   });
 
+  it('does not treat the clock buffer as knowing the settings', () => {
+    // Observed on a real bus waking from idle: the first byte arrived, the
+    // clock buffer followed 19.5 s later and the heating settings buffer only
+    // 39.8 s later. For those 20 s every settings field is still null, so a
+    // `settingsKnown` that any buffer could set would assert knowledge the
+    // node does not have - and `summarise` would then report "target off".
+    const state = decode(
+      transferFrames(
+        LIN_ID.TP_MASTER_TO_SLAVE,
+        SID.DOWNLOAD,
+        statusBuffer(COMMAND_TIME.cid, 1, timePayload(0, 33, 0)),
+      ),
+    );
+    expect(state.settings.wallTime).toBe('00:33:00');
+    expect(state.meta.seenCids).toEqual([COMMAND_TIME.cid]);
+    expect(state.meta.settingsKnown).toBe(false);
+    expect(state.meta.lastSettingsTMs).toBeNull();
+    // The buffer did arrive, though, and that is worth recording separately.
+    expect(state.meta.lastBufferTMs).not.toBeNull();
+  });
+
   it('keeps the two sections apart', () => {
     // Display frames alone must not populate settings: they are not settings,
     // and conflating them would hide that no buffer has been exchanged.

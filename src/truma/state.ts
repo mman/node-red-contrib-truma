@@ -86,7 +86,17 @@ export interface TrumaAc {
 }
 
 export interface TrumaMeta {
-  /** True once a status buffer has been seen, i.e. the settings are real. */
+  /**
+   * True once the heating settings buffer (cid 0x33/0x32) has been seen, i.e.
+   * the values in `settings` are real rather than merely not-yet-known.
+   *
+   * Specifically *not* set by any other buffer. The clock (0x15) and the AC
+   * buffer (0x34) are status buffers too, and on a real bus the clock is often
+   * the first to arrive - it has been observed 40 s ahead of the settings. A
+   * flag that the clock could set would assert knowledge of the heating
+   * settings while every one of those fields is still null, which is the exact
+   * confusion between "unknown" and "off" this flag exists to prevent.
+   */
   settingsKnown: boolean;
   /** Command ids seen, which says how much of the protocol this bus uses. */
   seenCids: number[];
@@ -98,8 +108,10 @@ export interface TrumaMeta {
   dataPendingFlag: number | null;
   /** Time of the last decoded frame of any kind. */
   lastFrameTMs: number | null;
-  /** Time of the last status buffer. */
+  /** Time of the last heating settings buffer, on the same basis as `settingsKnown`. */
   lastSettingsTMs: number | null;
+  /** Time of the last status buffer of any command id. */
+  lastBufferTMs: number | null;
   /** Time of the last display frame. */
   lastDisplayTMs: number | null;
 }
@@ -159,6 +171,7 @@ export function emptyState(): TrumaState {
       dataPendingFlag: null,
       lastFrameTMs: null,
       lastSettingsTMs: null,
+      lastBufferTMs: null,
       lastDisplayTMs: null,
     },
   };
@@ -318,11 +331,17 @@ export function applyEvent(state: TrumaState, event: TrumaEvent): TrumaState {
         settings.timerStop = pair(raw.timer_stop_hours, raw.timer_stop_minutes);
       }
 
+      const isSettings = buffer.spec.cid === COMMAND_STATUS.cid;
       return {
         ...state,
         settings,
         unknown,
-        meta: { ...meta, settingsKnown: true, lastSettingsTMs: event.tMs },
+        meta: {
+          ...meta,
+          settingsKnown: meta.settingsKnown || isSettings,
+          lastSettingsTMs: isSettings ? event.tMs : meta.lastSettingsTMs,
+          lastBufferTMs: event.tMs,
+        },
       };
     }
 
