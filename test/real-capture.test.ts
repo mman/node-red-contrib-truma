@@ -7,6 +7,8 @@ import {
   COMMAND_ENERGY,
   COMMAND_STATUS,
   COMMAND_TIME,
+  COMMAND_TIMER,
+  commandMatchFor,
   decodeFieldsToObject,
 } from '../src/truma/fields.js';
 import {
@@ -705,5 +707,95 @@ describe('real capture: electric and mixed energy', () => {
     expect(result.stats.transportProblems).toBe(0);
     expect(result.state.settings.energyMix?.known).toBe(true);
     expect(result.state.settings.operatingStatus?.known).toBe(true);
+  });
+});
+
+/**
+ * The timer and the clock, set on the panel on 2026-10-17 with deliberately
+ * unmistakable values.
+ *
+ * 05:23 and 21:47 share no digit with the wall clock, and 23 and 47 are both
+ * above 0x10 so no BCD encoding could produce them. 19:43 crosses the
+ * twelve-hour boundary, which is what distinguishes a 24-hour hours byte from
+ * a 12-hour one with a flag.
+ */
+describe('real capture: the timer and the clock', () => {
+  const result = replay(parseCapture(fixture('real-timer-and-clock.lin')).events);
+
+  const buffersOf = (cid: number) =>
+    result.trumaEvents.filter(
+      (e): e is Extract<typeof e, { kind: 'status-buffer' }> =>
+        e.kind === 'status-buffer' && e.buffer.cid === cid,
+    );
+
+  it('reads the clock as 24-hour, through both settings', () => {
+    const times = new Set<string>();
+    for (const e of buffersOf(COMMAND_TIME.cid)) {
+      const f = decodeFieldsToObject(COMMAND_TIME, e.buffer.payload);
+      times.add(
+        `${String(f.wall_time_hours).padStart(2, '0')}:${String(f.wall_time_minutes).padStart(2, '0')}`,
+      );
+    }
+    expect(times).toContain('03:07');
+    // 19 rather than 07 with a flag, which is what settles the format.
+    expect(times).toContain('19:43');
+  });
+
+  it('leaves the clock’s unknown bytes untouched by a time change', () => {
+    // Bytes 3 and 4 read 01 01 in every capture and did not move across two
+    // full clock changes, so whatever they are, they are not the time.
+    const seen = new Set<string>();
+    for (const e of buffersOf(COMMAND_TIME.cid)) {
+      seen.add(`${e.buffer.payload[3]},${e.buffer.payload[4]}`);
+    }
+    expect([...seen]).toEqual(['1,1']);
+  });
+
+  it('decodes the timer schedule exactly as it was set', () => {
+    const timers = buffersOf(COMMAND_TIMER.cid);
+    expect(timers.length).toBeGreaterThan(0);
+    const f = decodeFieldsToObject(COMMAND_TIMER, timers[0]!.buffer.payload);
+    expect(f.timer_start_hours).toBe(5);
+    expect(f.timer_start_minutes).toBe(23);
+    expect(f.timer_stop_hours).toBe(21);
+    expect(f.timer_stop_minutes).toBe(47);
+    expect(tempFromCode(f.timer_target_temp_room as number)).toBe(19);
+    expect(f.timer_heating_mode).toBe(0x01);
+  });
+
+  it('is 24 bytes, not the 27 inetbox.py declares', () => {
+    // The length is why its schedule offsets are three too high.
+    expect(COMMAND_TIMER.readLen).toBe(24);
+    for (const e of buffersOf(COMMAND_TIMER.cid)) {
+      expect(e.buffer.length).toBe(24);
+      expect(e.buffer.checksumOk).toBe(true);
+    }
+  });
+
+  it('clears the active flag but keeps the schedule when switched off', () => {
+    const states = buffersOf(COMMAND_TIMER.cid).map((e) => {
+      const f = decodeFieldsToObject(COMMAND_TIMER, e.buffer.payload);
+      return `${f.timer_active}@${f.timer_start_hours}:${f.timer_start_minutes}`;
+    });
+    // Turned on, then off, with 05:23 still configured either way.
+    expect(states).toEqual(['1@5:23', '0@5:23']);
+  });
+
+  it('surfaces the timer in the decoded state', () => {
+    expect(result.state.settings.timerStart).toBe('05:23');
+    expect(result.state.settings.timerStop).toBe('21:47');
+    expect(result.state.settings.timerTargetTempRoom).toBe(19);
+  });
+
+  it('does not apply the read layout to the shorter write form', () => {
+    // The write form 0x3C is 18 bytes and places the schedule elsewhere, so
+    // decoding it with this layout would silently produce wrong times.
+    expect(COMMAND_TIMER.writeFormDiffers).toBe(true);
+    expect(commandMatchFor(COMMAND_TIMER.cidWrite)).toBeUndefined();
+  });
+
+  it('decodes cleanly', () => {
+    expect(result.stats.checksumBad).toBe(0);
+    expect(result.stats.transportProblems).toBe(0);
   });
 });

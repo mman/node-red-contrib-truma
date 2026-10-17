@@ -325,6 +325,25 @@ writable prefix.
   burner icon blinks whenever heating is active regardless of source, which is what `0x07`
   corresponds to.
 
+- **inetbox.py's timer layout is wrong.** It declares the buffer 27 bytes with the schedule at
+  `0x16`-`0x1A`; the real one is **24 bytes** with the schedule at `0x13`-`0x17`, so every
+  schedule offset there is three too high. Decoded from a timer set to start 05:23 and stop
+  21:47 — values chosen so no byte could be mistaken for another, since 23 and 47 are both above
+  `0x10` and so rule out BCD.
+
+- **There are three timer buffers, not one**, each being the matching settings buffer with a
+  schedule appended: `0x3C`/`0x3D` for heating, `0x3E`/`0x3F` for air conditioning, and
+  `0x40`/`0x41` for energy. Times are stored as `(minutes, hours)` byte pairs, and switching the
+  timer off clears its active flag while leaving the schedule in place.
+
+- **The write form is not always a prefix of the read form.** It is for the settings buffer, but
+  the timer's read buffer carries seven extra bytes between the settings and the schedule, so
+  applying the read layout to the 18-byte write form would silently produce wrong times. The
+  spec carries a `writeFormDiffers` flag for exactly this.
+
+- **The clock is 24-hour**, confirmed by setting it to 19:43 and reading `0x13` rather than
+  `0x07` with a flag.
+
 - **The water setpoints are confirmed, 200 °C included.** The panel offers water as eco / hot /
   boost rather than as a temperature, and those map to 40, 60 and 200 °C. 200 is obviously not a
   temperature the boiler reaches; it is simply the code for boost, and it was verified on a real
@@ -374,6 +393,11 @@ Honest list, because the undecoded bytes are passed through rather than hidden:
 
 - what bytes 0-1 of frame `0x17` measure, and the trailing bytes of `0x17`, `0x08` and `0x34`;
 - why the settings buffer is sent twice;
+- the clock's bytes 3-4, which read `01 01` in every capture and did not move across two full
+  clock changes, so they are not the time;
+- the layouts of the air-conditioning and energy timer buffers, `0x3E`/`0x3F` and `0x40`/`0x41`,
+  beyond their schedules;
+- the seven bytes the timer's read form inserts before its schedule;
 - why the command counter advances in irregular steps;
 - bytes 6 and 7 of frame `0x20`; 3, 4, 6 and 7 of `0x21`; 4 to 7 of `0x22`;
 - `unknown_03` and `unknown_13` in the status command;
@@ -397,7 +421,8 @@ path: a setting changed remotely by SMS, and the four buffers the box uploads in
 `real-water-levels.lin` and `real-fan-levels.lin` step the water and the heating fan through all
 three of their levels, and `real-ac-vent-speeds.lin` / `real-ac-cool-speeds.lin` drive the air
 conditioning through vent and cool at every fan speed, and `real-electric-mix.lin` runs the
-heater on shore power through gas, electricity and mix at both power levels. `real-ac-on-23.lin` also contains a genuine single-bit
+heater on shore power through gas, electricity and mix at both power levels.
+`real-timer-modes.lin` and `real-timer-and-clock.lin` cover the timer and the wall clock. `real-ac-on-23.lin` also contains a genuine single-bit
 corruption — one frame in roughly nine thousand failed its checksum — which the framer reports
 and then carries straight on from.
 

@@ -57,6 +57,13 @@ export interface CommandSpec {
    * those that start below this offset, which is how inetbox.py arranges them.
    */
   writeLen: number;
+  /**
+   * Set when the write form of this command is not simply a prefix of the read
+   * form, so the layout below must not be applied to `cidWrite`. The timer is
+   * the one known case: its read buffer carries seven extra bytes between the
+   * settings and the schedule.
+   */
+  writeFormDiffers?: boolean;
   fields: readonly FieldSpec[];
 }
 
@@ -87,40 +94,50 @@ export const COMMAND_STATUS: CommandSpec = {
   ],
 };
 
-/** The scheduling timer. Mostly still unknown. */
+/**
+ * The heating timer, as the CP Plus pushes it.
+ *
+ * inetbox.py declares this buffer 27 bytes with the schedule at 0x16-0x1A. The
+ * real one is 24 bytes with the schedule at 0x13-0x17 - every schedule offset
+ * is three too high there, which follows from the length being wrong.
+ *
+ * Decoded from a capture in which the operator set the timer to start at 05:23
+ * and stop at 21:47 with a room target of 19 C, values chosen so that no byte
+ * could be mistaken for another: 23 and 47 are both above 0x10, which rules out
+ * BCD, and neither shares a digit with the wall clock.
+ *
+ * The write form 0x3C is 18 bytes and places the flag and schedule at 0x0C-0x10
+ * instead, so it is deliberately not decoded with this layout.
+ */
 export const COMMAND_TIMER: CommandSpec = {
   cid: 0x3d,
   cidWrite: 0x3c,
   name: 'timer',
-  readLen: 0x1b,
-  writeLen: 0x1b,
+  readLen: 0x18,
+  writeLen: 0x12,
+  writeFormDiffers: true,
   fields: [
+    // The first twelve bytes repeat the heating settings layout exactly.
     { name: 'timer_target_temp_room', offset: 0x00, type: 'u16' },
     { name: 'timer_heating_mode', offset: 0x02, type: 'u8' },
     { name: 'timer_unknown_03', offset: 0x03, type: 'u8', unknown: true },
-    { name: 'timer_el_power_level', offset: 0x04, type: 'u8' },
-    { name: 'timer_unknown_05', offset: 0x05, type: 'u8', unknown: true },
+    { name: 'timer_el_power_level', offset: 0x04, type: 'u16', mirrors: [0x08] },
     { name: 'timer_target_temp_water', offset: 0x06, type: 'u16' },
-    { name: 'timer_unknown_08', offset: 0x08, type: 'u8', unknown: true },
-    { name: 'timer_unknown_09', offset: 0x09, type: 'u8', unknown: true },
-    { name: 'timer_unknown_0a', offset: 0x0a, type: 'u8', unknown: true },
-    { name: 'timer_unknown_0b', offset: 0x0b, type: 'u8', unknown: true },
-    // inetbox.py names these two twice over, which makes them mirrored pairs
-    // in the same way el_power_level is. Whether the CP Plus really requires
-    // the repetition is unverified.
-    { name: 'timer_unknown_0c', offset: 0x0c, type: 'u8', mirrors: [0x0e], unknown: true },
-    { name: 'timer_unknown_0d', offset: 0x0d, type: 'u8', mirrors: [0x0f], unknown: true },
+    { name: 'timer_energy_mix', offset: 0x0a, type: 'u8', mirrors: [0x0b] },
+    // Seven bytes that were zero throughout; the read form's extras.
+    { name: 'timer_unknown_0c', offset: 0x0c, type: 'u8', unknown: true },
+    { name: 'timer_unknown_0d', offset: 0x0d, type: 'u8', unknown: true },
+    { name: 'timer_unknown_0e', offset: 0x0e, type: 'u8', unknown: true },
+    { name: 'timer_unknown_0f', offset: 0x0f, type: 'u8', unknown: true },
     { name: 'timer_unknown_10', offset: 0x10, type: 'u8', unknown: true },
     { name: 'timer_unknown_11', offset: 0x11, type: 'u8', unknown: true },
     { name: 'timer_unknown_12', offset: 0x12, type: 'u8', unknown: true },
-    { name: 'timer_unknown_13', offset: 0x13, type: 'u8', unknown: true },
-    { name: 'timer_unknown_14', offset: 0x14, type: 'u8', unknown: true },
-    { name: 'timer_unknown_15', offset: 0x15, type: 'u8', unknown: true },
-    { name: 'timer_active', offset: 0x16, type: 'u8' },
-    { name: 'timer_start_minutes', offset: 0x17, type: 'u8' },
-    { name: 'timer_start_hours', offset: 0x18, type: 'u8' },
-    { name: 'timer_stop_minutes', offset: 0x19, type: 'u8' },
-    { name: 'timer_stop_hours', offset: 0x1a, type: 'u8' },
+    // Turning the timer off clears this and leaves the schedule in place.
+    { name: 'timer_active', offset: 0x13, type: 'u8' },
+    { name: 'timer_start_minutes', offset: 0x14, type: 'u8' },
+    { name: 'timer_start_hours', offset: 0x15, type: 'u8' },
+    { name: 'timer_stop_minutes', offset: 0x16, type: 'u8' },
+    { name: 'timer_stop_hours', offset: 0x17, type: 'u8' },
   ],
 };
 
@@ -215,13 +232,11 @@ export const COMMANDS: Readonly<Record<number, CommandSpec>> = {
   [COMMAND_TIME.cid]: COMMAND_TIME,
 };
 
-const COMMANDS_BY_WRITE_CID: Readonly<Record<number, CommandSpec>> = {
-  [COMMAND_STATUS.cidWrite]: COMMAND_STATUS,
-  [COMMAND_AC.cidWrite]: COMMAND_AC,
-  [COMMAND_ENERGY.cidWrite]: COMMAND_ENERGY,
-  [COMMAND_TIMER.cidWrite]: COMMAND_TIMER,
-  [COMMAND_TIME.cidWrite]: COMMAND_TIME,
-};
+const COMMANDS_BY_WRITE_CID: Readonly<Record<number, CommandSpec>> = Object.fromEntries(
+  Object.values(COMMANDS)
+    .filter((spec) => !spec.writeFormDiffers)
+    .map((spec) => [spec.cidWrite, spec]),
+);
 
 /** Which layout, and whether the buffer is the read or the write form of it. */
 export interface CommandMatch {
