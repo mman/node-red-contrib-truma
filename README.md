@@ -1,0 +1,428 @@
+# node-red-contrib-truma
+
+A Node-RED node that reads the LIN bus between a Truma CP Plus control panel and a Truma iNet
+box, and reports the heater's settings and status.
+
+> **This release only ever listens.** It has no code path that can transmit, and the serial
+> interface it uses does not even expose a write method. Control is a later phase; see
+> [Why listening comes first](#why-listening-comes-first).
+
+## Why
+
+- **The settings a Truma Combi actually holds are not on the display frames.** They are
+  exchanged over the LIN transport layer, and only when something is acting as an iNet box. A
+  tool that reads only the broadcast frames can show you a temperature, but not what the heater
+  is actually set to.
+- **The existing Python implementation is hard to extend and hard to test.** `inetbox.py` works,
+  but its framing has known resynchronisation problems, it never verifies an incoming status
+  buffer's checksum, and it cannot decode a reply from a real iNet box at all. This project
+  reimplements the protocol with the framing logic separated from the I/O and covered by tests.
+- **Node-RED is where the rest of a van's automation already lives.** Going through MQTT and a
+  separate Python service to reach a heater adds two moving parts that can fail independently.
+
+## What
+
+One node, `truma`, plus a command-line tool, `truma-lin`, that share exactly the same decoding
+code. The node opens a serial port, decodes the bus, and emits the heater's state as it changes.
+The CLI does the same thing interactively, and additionally records raw traffic to a file so it
+can be replayed, diffed and turned into a test fixture.
+
+Everything that interprets bytes is pure: no I/O, no timers, time passed in as an argument. That
+is enforced by a lint rule rather than left to discipline, so the same protocol core serves the
+node, the CLI, a future worker thread, or a separate package.
+
+## Why listening comes first
+
+A LIN slave has to begin answering within roughly **5 ms** of a frame header. At 9600 baud the
+whole frame may take 1.4 × (34 + 90) bit times ≈ 18.1 ms, of which the header consumes about
+3.5 ms and the response itself about 9.4 ms — leaving around 5 ms of slack to notice the header
+and start transmitting.
+
+Node-RED's event loop is shared with every other flow in the instance, so a single slow Function
+node could blow that budget and corrupt a frame on a bus that controls a gas appliance. Rather
+than guess, this release **measures**: `truma-lin stats` prints a histogram of how long the real
+iNet box on your bus takes to answer, and both the node and the capture file record the event
+loop delay alongside. Those two numbers decide whether control can live in a Node-RED flow, in a
+worker thread, or in a separate process.
+
+There is also a simpler reason to listen first. If a real iNet box is connected, it answers at
+node address `0x03`. A second device answering the same address collides with it and corrupts
+frames. So while a real iNet box is on the bus, nothing else may transmit — and this node
+cannot.
+
+## Hardware
+
+Tested against a Truma Combi 4 with a CP Plus panel. **The CP Plus must be "inet ready".**
+
+You need a LIN-to-UART transceiver module between the bus and the host's UART. On the common
+breakout:
+
+| Transceiver pin | Connects to                                |
+| --------------- | ------------------------------------------ |
+| `12V`           | the same 12 V supply that powers the Combi |
+| `GND`           | a ground pin on the host, and RJ12 pin 5   |
+| `LIN`           | RJ12 pin 3                                 |
+| `TX`            | the host's UART **RX** (GPIO 15 on a Pi)   |
+| `RX`            | **leave unconnected** — see below          |
+| `INH`, `SLP`    | unused                                     |
+
+The RJ12 connector (6P6C) plugs into any port on the Combi, or into a splitter inserted between
+the Combi and the CP Plus. Standard RJ12 cables work.
+
+**Leave the transceiver's `RX` pin unconnected.** Nothing in this release transmits, so the host's
+TX line has no job — and with it disconnected the tap is physically incapable of disturbing a bus
+that a real iNet box is driving. Connect it only when you reach the control phase, and then only
+with the real iNet box removed.
+
+## Preparing the Raspberry Pi
+
+1. Enable the UART and free it from the kernel console, so `/dev/serial0` is yours:
+
+   ```sh
+   sudo raspi-config nonint do_serial_hw 0      # enable the hardware UART
+   sudo raspi-config nonint do_serial_cons 1    # disable the serial console
+   ```
+
+2. Let your user reach the port, then reboot:
+
+   ```sh
+   sudo adduser "$USER" dialout
+   sudo reboot
+   ```
+
+3. **Stop `inetbox.py` if you run it.** It opens the port exclusively, so the two cannot share a
+   device:
+
+   ```sh
+   sudo systemctl stop miqro_truma
+   ```
+
+## Checking the installation from the command line
+
+```sh
+# 1. Which serial ports does this machine have?
+npx truma-lin ports
+
+# 2. Is the bus alive, is the wiring right, and is anything answering as a slave?
+npx truma-lin probe -p /dev/serial0
+
+# 3. Watch the traffic decode in real time.
+npx truma-lin sniff -p /dev/serial0
+
+# 4. Record a minute of it. Say what the panel was showing - without that, the
+#    capture cannot be checked against reality later.
+npx truma-lin capture -p /dev/serial0 -s 60 \
+  --note "idle, panel shows 19.0 room / 18 target, gas" captures/idle.lin
+
+# 5. Read it back, annotated, and see the state it decodes to.
+npx truma-lin decode captures/idle.lin
+
+# 6. How healthy is the bus, and how fast does the iNet box answer?
+npx truma-lin stats captures/idle.lin
+```
+
+`probe` ends with a one-line verdict and a matching exit code, and it tries to name the likely
+cause rather than leaving you to guess:
+
+- nothing arrived → power, wiring, TX/RX swapped, or another process holding the port;
+- bytes arrived but nothing framed → almost always the baud rate;
+- frames arrived but many fail their checksum → a marginal transceiver, a ground problem, or a
+  second master.
+
+## Capturing LIN traffic
+
+A capture is a text file, one line per chunk of bytes as the operating system delivered it:
+
+```
+#!truma-capture 1
+# port: /dev/serial0
+# baud: 9600
+# note: idle, panel shows 19.0 room / 18 target
+0.000 < 00 55 20 1a 0b 0b 00 00 01 04 20 5f
+50.317 < 00
+50.319 < 55 61 2e 0b 0b 00 00 22 ff ff 8a
+1000.004 ! loop mean=0.4 p99=1.8 max=12.3
+```
+
+One line per _chunk_ rather than per frame is the whole point: it preserves the break bytes,
+the noise, and the frames split across chunk boundaries. Chunk boundaries are where framing bugs
+live, so a fixture that smoothed them away could not test the thing most likely to be wrong.
+`--rechunk` re-splits a capture on replay to prove the decoding does not depend on them:
+
+```sh
+npx truma-lin decode captures/idle.lin --rechunk 1         # one byte at a time
+npx truma-lin decode captures/idle.lin --rechunk random:42
+```
+
+Two caveats the format states in its own header. The timestamps are _chunk arrival_ times taken
+when the read handler ran, so they include driver and event-loop latency, and bytes within a
+chunk share one timestamp. And nothing in the framer consults them — they exist for reading, for
+statistics, and for measuring how long a slave took to answer.
+
+### Capturing from a machine with no npm install
+
+`tools/remote-capture.js` is a dependency-free recorder for exactly this case: it uses only
+Node's standard library, so it needs no `npm install` and no native module on the machine
+attached to the bus. Pipe it in over SSH and the capture lands on your workstation, with nothing
+written to the remote host:
+
+```sh
+ssh pi@raspberrypi '
+  stty -F /dev/serial0 raw 9600 cs8 -cstopb -parenb -echo -crtscts -ixon -ixoff min 1 time 0
+  CAP_SECONDS=60 CAP_NOTE="idle, panel shows 14.2 room / off" node
+' < tools/remote-capture.js > captures/idle.lin
+```
+
+The device is opened read-only and nothing is ever written to it.
+
+Existing logs can be converted rather than recaptured:
+
+```sh
+# A debug log from inetbox.py (run it with DEBUG_LIN=1).
+npx truma-lin import pylog /var/log/truma/truma.log captures/from-python.lin
+
+# A LIN-logger capture, as in the WomoLIN project's Trumalogs directory.
+# --verify reports anywhere our checksum rules disagree with the logger's.
+npx truma-lin import womolin Trumalogs/sample.log captures/womolin.lin --verify
+```
+
+Both are _post-framing_: break bytes and chunk boundaries are reconstructed, not recorded, so
+they can confirm that we decode the same values from the same bytes but cannot exercise
+resynchronisation. Only a capture from the wire can do that.
+
+## Using the node
+
+Drag in the **truma** node, set the serial port, and deploy.
+
+### Configuration
+
+| Setting                | Default        | Meaning                                                     |
+| ---------------------- | -------------- | ----------------------------------------------------------- |
+| Serial port            | `/dev/serial0` | The device to listen on.                                    |
+| Baud                   | `9600`         | The Truma bus rate. Do not change without reason.           |
+| Only emit when changed | on             | Suppress messages that would repeat the previous state.     |
+| Min interval           | `1000` ms      | Never emit more often than this, however chatty the bus is. |
+| Emit decoded events    | off            | Send every decoded event on output 2.                       |
+| Log every frame        | off            | Very noisy; for debugging.                                  |
+| Capture to             | off            | Path to a `.lin` file to record raw traffic into.           |
+
+### Input
+
+Any message makes the node emit the current state immediately, for polling it from a flow rather
+than waiting for a change. Nothing is ever sent to the bus.
+
+### Outputs
+
+1. **State** — `msg.topic = "truma/state"`, with four parts:
+   - `settings`: what the heater is actually set to, from the status buffers. Authoritative.
+   - `display`: what the panel is showing, from the broadcast frames. Arrives without any
+     handshake, but cannot be written and is less completely understood.
+   - `unknown`: bytes whose meaning has not been worked out, passed through rather than dropped.
+   - `meta`: what has been seen on the bus — command ids, the command counter, whether an iNet
+     box is answering, when each kind of frame last arrived.
+
+   Values are `null` until the bus has said what they are, so "off" and "not yet known" stay
+   distinguishable. That matters when a capture starts mid-conversation.
+
+2. **Events** (when enabled) — `msg.topic = "truma/event"`, one decoded event per message.
+
+### Status
+
+| Status      | Meaning                                                           |
+| ----------- | ----------------------------------------------------------------- |
+| yellow ring | Opening the port, or open but nothing decoded yet.                |
+| yellow dot  | Display frames arriving; no settings buffer seen yet.             |
+| green dot   | Settings known. The text summarises temperature, target and mode. |
+| red ring    | The port failed or the bus went silent; retrying with backoff.    |
+
+If no settings ever appear, that is expected when nothing is acting as the iNet box — the
+settings simply are not on the bus to be read.
+
+## How it works
+
+The CP Plus is the LIN master. It polls a fixed set of frame ids at 9600 baud, 8N1:
+
+| Id            | Carries                                                               |
+| ------------- | --------------------------------------------------------------------- |
+| `0x18`        | A one-byte flag: `0xFE` "waiting for updates", `0xFF` "update ready". |
+| `0x20`–`0x22` | Display snapshots — temperatures, energy mode, vent mode, voltage.    |
+| `0x3C`        | Diagnostic transport layer, master to slave.                          |
+| `0x3D`        | Diagnostic transport layer, slave to master.                          |
+
+Settings travel over `0x3C`/`0x3D` as LIN 2.x diagnostic messages: service `0xBB` pushes the
+CP Plus's settings down, `0xBA` asks the iNet box to upload its own. The payload is two bytes of
+echoed identifier followed by a 38-byte status buffer, segmented across one first frame and six
+consecutive frames. The iNet box answers at node address `0x03` with identifier `17 46 00 1F`.
+
+A status buffer is a constant 10-byte preamble, then length, command id, a command counter and a
+checksum, then the payload. Command id `0x33` holds the heating and water settings; `0x15` the
+clock; `0x3D` the timer. A buffer written back uses the command id minus one and carries only the
+writable prefix.
+
+### Things worth knowing, found while building this
+
+- **The break condition is never visible.** Neither node-serialport nor pyserial reports a
+  received break or a framing error, so a frame's start is inferred from the `0x00` byte or bytes
+  the break collapses into, confirmed by a `0x55` sync byte with a parity-valid identifier after
+  it. How many zero bytes a break becomes depends on the UART and driver, so the framer tolerates
+  a run of them.
+- **Display frames can go unanswered too.** The LIN-logger sample in `inetbox.py`'s README
+  records lone bytes `61`, `E2`, `7D` and `D8` — exactly the protected identifiers of frames
+  `0x21`, `0x22`, `0x3D` and `0x18`. So the display frames are published by a slave (presumably
+  the Combi itself), not by the CP Plus, and they carry no data when it has nothing to say.
+  Treating such a header as if it must carry data makes the _next_ frame's bytes look like this
+  one's payload, and the error cascades.
+- **The 16-bit status-buffer fields are little-endian.** `inetbox.py` compiles its bitstruct
+  formats as `">" + fields + "<"`, where the leading `>` is bit order and the trailing `<` is
+  byte order. The worked example in its own source settles it: `current_temp_water` reads
+  `68 0b`, which little-endian is 2920 — 19.0 °C — where big-endian would claim 2390 °C.
+- **`error_code` is two bytes, so the offsets after it shift by one.** Correcting that makes the
+  status command 20 (`0x14`) bytes long, which is exactly the length byte in that same example,
+  and its writable prefix 12 (`0x0C`), which matches the `0x0C, 0x32` the README describes for a
+  write.
+- **Incoming status-buffer checksums are worth verifying.** `inetbox.py` never does
+  (`# todo: check the checksum`). A buffer that fails is the clearest signal that either the
+  capture is damaged or the layout is misunderstood.
+- **There is at least one more slave on the bus.** The same logged sample contains service
+  `0xB8` addressed to node `0x01`, which is neither us nor documented anywhere. A real capture
+  confirms it: the CP Plus polls three identifiers — `17 46 40 03` at NAD `0x01`, `17 46 00 0c`
+  at NAD `0x02`, and `17 46 00 1f` at NAD `0x03`, the iNet box.
+- **Air conditioning is decoded, and no prior project covers it at all.** It appears in three
+  places, which all agree:
+
+  | Carrier      | Layout                                                                            |
+  | ------------ | --------------------------------------------------------------------------------- |
+  | frame `0x17` | `<sensor16> <setpoint16> <fan> <mode> 00 ff`, broadcast continuously              |
+  | frame `0x08` | `<setpoint16> <fan> <mode> 00 00 7b ff`, sent only when something changes         |
+  | cid `0x34`   | `<mode> 00 <fan> 01 <setpoint16> 00 00 00 00 <water16>`, uploaded by the iNet box |
+
+  Mode is `0x00` off, `0x04` vent, `0x05` cool. Fan speed is `0x70` off, `0x71` low, `0x72` mid,
+  `0x73` high, `0x74` **night** — four speeds, not three.
+
+  This came from eight SMS commands driving the unit through vent at three speeds and cool at
+  22 °C at four, which varies mode and fan independently; a single observation of "cooling"
+  would have left the two bytes confounded. What bytes 0-1 of `0x17` measure is not settled —
+  the value drifts and sits a degree or two below the cabin temperature, so probably the unit's
+  own sensor.
+
+- **The water setpoints are confirmed, 200 °C included.** The panel offers water as eco / hot /
+  boost rather than as a temperature, and those map to 40, 60 and 200 °C. 200 is obviously not a
+  temperature the boiler reaches; it is simply the code for boost, and it was verified on a real
+  bus rather than taken on trust.
+- **inetbox.py mislabels the heating mode, and this project contradicts it.** It lists `10`
+  (`0x0A`) as "boost". It is "high". The correction comes from a remote command rather than
+  anyone's recollection: an operator sent their iNet box an SMS setting the fan to HIGH, and the
+  buffer the box uploaded in reply carried `0x0A`. The same operator then cycled the panel
+  eco → high → boost → high → eco, and the bus showed `0x01` → `0x0A` → `0x0B` → `0x0A` → `0x01`
+  — a palindrome whose centre is boost whatever order anyone remembers. Two independent
+  observations, neither resting on recollection.
+
+  Two quirks. The field is a fan level, and SMS control offers only eco and high, so boost is
+  panel-only. And the panel refused to offer boost at a 17 °C setpoint until the target was
+  raised to 23 °C — so the mode may not be independent of the target, which anything writing
+  these fields should establish rather than assume.
+
+- **`operating_status` does not match the documented table.** A real Combi 4 reported `0x02`
+  while idle and `0x06` then `0x07` as the burner lit. inetbox.py lists `0`, `1`, `4` and `5`.
+  Rather than guess, unrecognised codes decode as `unknown (0x06)` and keep the raw value.
+
+### The control path
+
+A setting changed remotely - by SMS, or from the Truma app - is the only thing that makes the
+iNet box talk rather than answer, and it is the exchange a write implementation has to
+reproduce. Captured in full:
+
+1. The box raises frame `0x18` from `0xFE` to **`0xFF`**, "I have an update ready".
+2. The CP Plus answers with service **`0xBA`** on `0x3C`, itself segmented, carrying a truncated
+   copy of the status-buffer preamble.
+3. The box replies on `0x3D` with RSID **`0xFA`**: a first frame `03 10 29 FA 00 1F 00 1E` then
+   consecutive frames `0x21`-`0x26`, exactly the segmentation inetbox.py produces.
+
+The surprise is that **one command produces four buffers**, in a fixed order: an undocumented
+`0x36`, the settings buffer `0x32`, that same `0x32` a second time, and an undocumented `0x34`.
+Both unknown ids are twelve bytes, checksum correctly, and carry the water setpoint, so they
+look boiler-related; their layouts are not worked out.
+
+The **command counter** matters for writing. Every buffer the CP Plus pushes carries counter
+`0`, but the box's uploads carry an increasing one with irregular steps - `1, 2, 5, 7` for one
+command, then `8, 9, 12, 13` for the next. An implementation has to carry the value forward
+rather than assume it increments by one.
+
+## What is not decoded yet
+
+Honest list, because the undecoded bytes are passed through rather than hidden:
+
+- what bytes 0-1 of frame `0x17` measure, and the trailing bytes of `0x17`, `0x08` and `0x34`;
+- the layout of command id `0x36`, which the iNet box uploads alongside every settings change,
+  and why the settings buffer is sent twice;
+- why the command counter advances in irregular steps;
+- what `operating_status` `0x02`, `0x06` and `0x07` actually mean, and whether heating mode
+  `0x0B` is the panel's "high";
+- bytes 6 and 7 of frame `0x20`; 3, 4, 6 and 7 of `0x21`; 4 to 7 of `0x22`;
+- `unknown_03` and `unknown_13` in the status command;
+- most of the timer command, which has eighteen bytes nobody has identified;
+- five bytes of the clock command;
+- service `0xB8`, and whatever node `0x01` is.
+
+Several enumerations are also incomplete. An unrecognised code decodes as
+`{ code: 0x7a, label: "unknown (0x7a)", known: false }` rather than being dropped, so a capture
+will tell you when something new turns up.
+
+## Supported traffic
+
+`test/fixtures/*.lin` holds the captures this package is tested against.
+
+The `real-*.lin` ones were recorded from an actual Combi 4 with a genuine iNet box on the bus:
+an idle baseline, the room setpoint moving from off to 21 °C to 23 °C as the burner lit, the
+heating modes being cycled, the water setpoint moving between 40 °C and 60 °C, and the air
+conditioning being set to cool at 23 °C. The `real-sms-upload-*.lin` ones capture the control
+path: a setting changed remotely by SMS, and the four buffers the box uploads in response.
+`real-water-levels.lin` and `real-fan-levels.lin` step the water and the heating fan through all
+three of their levels, and `real-ac-vent-speeds.lin` / `real-ac-cool-speeds.lin` drive the air
+conditioning through vent and cool at every fan speed. `real-ac-on-23.lin` also contains a genuine single-bit
+corruption — one frame in roughly nine thousand failed its checksum — which the framer reports
+and then carries straight on from.
+
+The rest are synthetic and say so in their headers, including deliberately broken ones: bad
+checksums, noise with no sync byte, truncated frames, unanswered headers, a `0x55` inside a
+payload, and a message addressed to another slave.
+
+If your heater reports something this node decodes wrongly, the most useful thing you can attach
+to an issue is a short capture plus a note of what the panel displayed at the time:
+
+```sh
+npx truma-lin capture -p /dev/serial0 -s 30 --note "panel: 21.5 target, gas, boiler 60" bug.lin
+```
+
+## Development
+
+```sh
+npm ci
+npm run lint
+npm run typecheck
+npm test
+npm run build
+npm run fixtures   # regenerate the synthetic captures in test/fixtures
+```
+
+The protocol core lives in `src/lin/` and `src/truma/` and may not import `serialport`,
+`node:fs`, timers or `node-red`; `npm run lint` enforces that. `src/serial.ts` and `src/bus.ts`
+are the only modules that touch a device, and the serial interface has no write method — adding
+transmission later means widening it, which is a visible change rather than a one-line slip.
+
+## Credits
+
+- The [WomoLIN project](https://github.com/muccc/WomoLIN) did the original protocol decoding and
+  recorded the iNet box logs everything else is built on.
+- [`inetbox.py`](https://github.com/danielfett/inetbox.py) by Daniel Fett is the implementation
+  this one reimplements; its `new-sync-logic` branch in particular worked out the framing and
+  resynchronisation logic ported here, comments and reasoning included.
+
+Not endorsed by or affiliated with Truma. It drives a gas appliance; there is no warranty of any
+kind.
+
+## License
+
+GPL-3.0-or-later. Both WomoLIN and `inetbox.py` are GPL-3.0, and this project ports their
+algorithms and field tables rather than merely reading them, so it is a derivative work and
+licensed accordingly.
