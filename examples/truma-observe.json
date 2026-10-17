@@ -1,0 +1,103 @@
+[
+  {
+    "id": "truma-tab",
+    "type": "tab",
+    "label": "Truma — observe",
+    "disabled": false,
+    "info": "Reads the LIN bus between a Truma CP Plus and an iNet box and reports the\nheater's settings.\n\nBefore deploying:\n\n1. Set the serial port on the `truma` node (`/dev/serial0` on a Raspberry Pi).\n2. Stop inetbox.py if you run it - it opens the port exclusively.\n3. Check the wiring first with `npx truma-lin probe -p /dev/serial0`.\n\nThis flow only listens. Nothing here can transmit to the bus.\n"
+  },
+  {
+    "id": "truma-node",
+    "type": "truma-inetbox",
+    "z": "truma-tab",
+    "name": "",
+    "port": "/dev/serial0",
+    "baud": 9600,
+    "emitOnChange": true,
+    "minIntervalMs": 1000,
+    "emitFrames": false,
+    "logFrames": false,
+    "captureFile": "",
+    "x": 180,
+    "y": 160,
+    "wires": [["truma-state-debug", "truma-split"], ["truma-event-debug"]]
+  },
+  {
+    "id": "truma-state-debug",
+    "type": "debug",
+    "z": "truma-tab",
+    "name": "state",
+    "active": true,
+    "complete": "payload",
+    "targetType": "msg",
+    "statusVal": "",
+    "x": 470,
+    "y": 100,
+    "wires": []
+  },
+  {
+    "id": "truma-event-debug",
+    "type": "debug",
+    "z": "truma-tab",
+    "name": "events",
+    "active": false,
+    "complete": "payload",
+    "targetType": "msg",
+    "statusVal": "",
+    "x": 470,
+    "y": 300,
+    "wires": []
+  },
+  {
+    "id": "truma-split",
+    "type": "change",
+    "z": "truma-tab",
+    "name": "pick the interesting values",
+    "rules": [
+      {
+        "t": "set",
+        "p": "payload",
+        "pt": "msg",
+        "to": "{\t   \"room\": payload.settings.currentTempRoom,\t   \"target\": payload.settings.targetTempRoom,\t   \"water\": payload.settings.currentTempWater,\t   \"targetWater\": payload.settings.targetTempWater,\t   \"mode\": payload.settings.heatingMode.label,\t   \"energy\": payload.settings.energyMix.label,\t   \"status\": payload.settings.operatingStatus.label,\t   \"error\": payload.settings.errorCode,\t   \"volts\": payload.display.voltage\t}",
+        "tot": "jsonata"
+      }
+    ],
+    "action": "",
+    "property": "",
+    "from": "",
+    "to": "",
+    "reg": false,
+    "x": 450,
+    "y": 180,
+    "wires": [["truma-summary-debug"]]
+  },
+  {
+    "id": "truma-summary-debug",
+    "type": "debug",
+    "z": "truma-tab",
+    "name": "summary",
+    "active": true,
+    "complete": "payload",
+    "targetType": "msg",
+    "statusVal": "",
+    "x": 730,
+    "y": 180,
+    "wires": []
+  },
+  {
+    "id": "truma-poll",
+    "type": "inject",
+    "z": "truma-tab",
+    "name": "ask for the current state",
+    "props": [{ "p": "payload" }],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "topic": "",
+    "payload": "",
+    "payloadType": "date",
+    "x": 180,
+    "y": 80,
+    "wires": [["truma-node"]]
+  }
+]
