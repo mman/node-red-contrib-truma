@@ -138,6 +138,11 @@ export const EL_POWER_LEVELS: readonly number[] = [0, 900, 1800];
  */
 export const TARGET_TEMP_WATER_VALUES: readonly number[] = [0, 40, 60, 200];
 
+/**
+ * Clock display mode. Confirmed by switching the panel between the two: the
+ * byte follows, while the hours field stays 24-hour on the wire regardless, so
+ * this setting is cosmetic and a consumer should ignore it when reading time.
+ */
 export const CLOCK_MODE: Readonly<Record<number, string>> = { 0: '24h', 1: '12h' };
 
 export const CLOCK_SOURCE: Readonly<Record<number, string>> = { 1: 'manual', 2: 'inetbox' };
@@ -165,6 +170,10 @@ export const ENERGY_MODE_2: Readonly<Record<number, string>> = {
   0x3: 'gas/electricity',
 };
 
+/**
+ * Fan-only ventilation level, in the display frames. All ten numbered levels
+ * were observed by stepping the panel through them, along with eco and high.
+ */
 export const VENT_MODE: Readonly<Record<number, string>> = {
   0x00: 'off',
   0x01: 'vent 1',

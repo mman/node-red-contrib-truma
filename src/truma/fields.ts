@@ -197,6 +197,52 @@ export const COMMAND_ENERGY: CommandSpec = {
   ],
 };
 
+/**
+ * The air-conditioning timer, as the CP Plus pushes it.
+ *
+ * Structurally identical to the heating timer: the matching settings buffer,
+ * some read-only padding, then an active flag and a schedule stored as
+ * (minutes, hours) pairs. Only the amount of padding differs - five bytes here
+ * against the heating timer's seven - which is why each needs its own layout
+ * rather than one shared one.
+ *
+ * Decoded from a timer set to cool at 24 C with the fan on mid, starting 04:17
+ * and stopping 20:39. As with the heating timer the values were chosen so that
+ * no byte could be mistaken for another.
+ *
+ * The write form 0x3E is 18 bytes and puts the flag and schedule at 0x0C-0x10,
+ * so it is deliberately not decoded with this layout.
+ */
+export const COMMAND_AC_TIMER: CommandSpec = {
+  cid: 0x3f,
+  cidWrite: 0x3e,
+  name: 'air conditioning timer',
+  readLen: 0x16,
+  writeLen: 0x12,
+  writeFormDiffers: true,
+  fields: [
+    { name: 'ac_timer_mode', offset: 0x00, type: 'u8' },
+    { name: 'ac_timer_unknown_01', offset: 0x01, type: 'u8', unknown: true },
+    { name: 'ac_timer_fan_speed', offset: 0x02, type: 'u8' },
+    { name: 'ac_timer_energy_mix', offset: 0x03, type: 'u8' },
+    { name: 'ac_timer_target_temp', offset: 0x04, type: 'u16' },
+    { name: 'ac_timer_unknown_06', offset: 0x06, type: 'u8', unknown: true },
+    { name: 'ac_timer_unknown_07', offset: 0x07, type: 'u8', unknown: true },
+    { name: 'ac_timer_el_power_level', offset: 0x08, type: 'u16' },
+    { name: 'ac_timer_target_temp_water', offset: 0x0a, type: 'u16' },
+    { name: 'ac_timer_unknown_0c', offset: 0x0c, type: 'u8', unknown: true },
+    { name: 'ac_timer_unknown_0d', offset: 0x0d, type: 'u8', unknown: true },
+    { name: 'ac_timer_unknown_0e', offset: 0x0e, type: 'u8', unknown: true },
+    { name: 'ac_timer_unknown_0f', offset: 0x0f, type: 'u8', unknown: true },
+    { name: 'ac_timer_unknown_10', offset: 0x10, type: 'u8', unknown: true },
+    { name: 'ac_timer_active', offset: 0x11, type: 'u8' },
+    { name: 'ac_timer_start_minutes', offset: 0x12, type: 'u8' },
+    { name: 'ac_timer_start_hours', offset: 0x13, type: 'u8' },
+    { name: 'ac_timer_stop_minutes', offset: 0x14, type: 'u8' },
+    { name: 'ac_timer_stop_hours', offset: 0x15, type: 'u8' },
+  ],
+};
+
 /** The CP Plus wall clock. */
 export const COMMAND_TIME: CommandSpec = {
   cid: 0x15,
@@ -229,6 +275,7 @@ export const COMMANDS: Readonly<Record<number, CommandSpec>> = {
   [COMMAND_AC.cid]: COMMAND_AC,
   [COMMAND_ENERGY.cid]: COMMAND_ENERGY,
   [COMMAND_TIMER.cid]: COMMAND_TIMER,
+  [COMMAND_AC_TIMER.cid]: COMMAND_AC_TIMER,
   [COMMAND_TIME.cid]: COMMAND_TIME,
 };
 

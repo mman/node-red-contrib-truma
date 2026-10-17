@@ -7,6 +7,7 @@ import {
   COMMAND_ENERGY,
   COMMAND_STATUS,
   COMMAND_TIME,
+  COMMAND_AC_TIMER,
   COMMAND_TIMER,
   commandMatchFor,
   decodeFieldsToObject,
@@ -792,6 +793,99 @@ describe('real capture: the timer and the clock', () => {
     // decoding it with this layout would silently produce wrong times.
     expect(COMMAND_TIMER.writeFormDiffers).toBe(true);
     expect(commandMatchFor(COMMAND_TIMER.cidWrite)).toBeUndefined();
+  });
+
+  it('decodes cleanly', () => {
+    expect(result.stats.checksumBad).toBe(0);
+    expect(result.stats.transportProblems).toBe(0);
+  });
+});
+
+/**
+ * Three panel tests run together on 2026-10-17: the clock display mode, an air
+ * conditioning timer, and the Combi's fan-only ventilation levels.
+ */
+describe('real capture: clock mode, AC timer and vent levels', () => {
+  const result = replay(parseCapture(fixture('real-clockmode-ac-timer-vent.lin')).events);
+
+  const buffersOf = (cid: number) =>
+    result.trumaEvents.filter(
+      (e): e is Extract<typeof e, { kind: 'status-buffer' }> =>
+        e.kind === 'status-buffer' && e.buffer.cid === cid,
+    );
+
+  it('confirms clock_mode, which had only ever been inherited from inetbox.py', () => {
+    const modes = new Set<number>();
+    for (const e of buffersOf(COMMAND_TIME.cid)) {
+      modes.add(decodeFieldsToObject(COMMAND_TIME, e.buffer.payload).clock_mode as number);
+    }
+    expect(modes).toEqual(new Set([0x00, 0x01]));
+  });
+
+  it('keeps the hours 24-hour on the wire even in 12-hour display mode', () => {
+    // The display setting is cosmetic. A consumer reading the time must ignore
+    // it, which is only knowable by having seen both modes.
+    for (const e of buffersOf(COMMAND_TIME.cid)) {
+      const f = decodeFieldsToObject(COMMAND_TIME, e.buffer.payload);
+      expect(f.wall_time_hours as number).toBeLessThan(24);
+      if ((f.clock_mode as number) === 1) {
+        // The capture was made in the evening; a 12-hour wire format would
+        // have reported eight rather than twenty.
+        expect(f.wall_time_hours as number).toBeGreaterThan(12);
+      }
+    }
+  });
+
+  it('shows the clock’s unknown bytes are a constant, not a hidden field', () => {
+    // Two deliberate clock changes and a display-mode change left them alone,
+    // and the panel exposes no date, so 01 01 is fixed on this unit.
+    const seen = new Set<string>();
+    for (const e of buffersOf(COMMAND_TIME.cid)) {
+      seen.add(`${e.buffer.payload[3]},${e.buffer.payload[4]},${e.buffer.payload[5]}`);
+    }
+    expect([...seen]).toEqual(['1,1,0']);
+  });
+
+  it('decodes the air conditioning timer exactly as it was set', () => {
+    const timers = buffersOf(COMMAND_AC_TIMER.cid);
+    expect(timers.length).toBeGreaterThan(0);
+    const f = decodeFieldsToObject(COMMAND_AC_TIMER, timers[0]!.buffer.payload);
+    expect(f.ac_timer_mode).toBe(0x05); // cool
+    expect(f.ac_timer_fan_speed).toBe(0x72); // mid
+    expect(tempFromCode(f.ac_timer_target_temp as number)).toBe(24);
+    expect(f.ac_timer_start_hours).toBe(4);
+    expect(f.ac_timer_start_minutes).toBe(17);
+    expect(f.ac_timer_stop_hours).toBe(20);
+    expect(f.ac_timer_stop_minutes).toBe(39);
+  });
+
+  it('clears the AC timer’s flag but keeps its schedule when switched off', () => {
+    const states = buffersOf(COMMAND_AC_TIMER.cid).map((e) => {
+      const f = decodeFieldsToObject(COMMAND_AC_TIMER, e.buffer.payload);
+      return `${f.ac_timer_active}@${f.ac_timer_start_hours}:${f.ac_timer_start_minutes}`;
+    });
+    expect(states).toEqual(['1@4:17', '0@4:17']);
+  });
+
+  it('pads differently from the heating timer, which is why each needs its own layout', () => {
+    expect(COMMAND_AC_TIMER.readLen).toBe(22);
+    expect(COMMAND_TIMER.readLen).toBe(24);
+    expect(COMMAND_AC_TIMER.writeFormDiffers).toBe(true);
+    expect(commandMatchFor(COMMAND_AC_TIMER.cidWrite)).toBeUndefined();
+  });
+
+  it('observes all ten fan-only ventilation levels', () => {
+    // inetbox.py maps vent 1 to 10; none had ever been seen on this bus, where
+    // only eco, high and off had appeared.
+    const levels = new Set<string>();
+    for (const e of result.trumaEvents) {
+      if (e.kind !== 'display' || !e.fields.ventMode) continue;
+      levels.add(e.fields.ventMode.label);
+    }
+    for (let n = 1; n <= 10; n += 1) expect(levels).toContain(`vent ${n}`);
+    for (const level of levels) {
+      expect(level.startsWith('unknown'), `unrecognised vent level ${level}`).toBe(false);
+    }
   });
 
   it('decodes cleanly', () => {
