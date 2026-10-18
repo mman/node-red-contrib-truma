@@ -16,7 +16,7 @@
 
 import type { Node, NodeAPI, NodeDef, NodeMessage } from 'node-red';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
-import { LinBus } from './bus.js';
+import { LinBus, SILENCE_WARN_MS } from './bus.js';
 import { LIN_BAUD_RATE } from './serial.js';
 import { CaptureStats } from './stats.js';
 import { CaptureWriter } from './capture/writer.js';
@@ -31,6 +31,9 @@ export const RECONNECT_MAX_MS = 60_000;
 /** Report the heater unavailable after this long with no status data. */
 export const CP_PLUS_TIMEOUT_MS = 120_000;
 
+/** How often the node checks for conditions defined by the absence of traffic. */
+export const WATCHDOG_INTERVAL_MS = 5_000;
+
 /** Above this event-loop delay, warn that active control would be unsafe here. */
 export const LOOP_DELAY_WARN_MS = 3;
 
@@ -42,6 +45,15 @@ export interface TrumaNodeDef extends NodeDef {
   minIntervalMs?: string | number;
   captureFile?: string;
   logFrames?: boolean;
+  /**
+   * Timing knobs. Not in the editor: the defaults are right for a vehicle, and
+   * these exist so that the reconnect, backoff, watchdog and silence paths can
+   * be exercised in seconds by a test rather than left to be found in a van.
+   */
+  reconnectMinMs?: string | number;
+  reconnectMaxMs?: string | number;
+  watchdogIntervalMs?: string | number;
+  silenceWarnMs?: string | number;
 }
 
 export interface TrumaSettings {
@@ -53,6 +65,10 @@ export interface TrumaSettings {
   minIntervalMs: number;
   captureFile?: string;
   logFrames: boolean;
+  reconnectMinMs: number;
+  reconnectMaxMs: number;
+  watchdogIntervalMs: number;
+  silenceWarnMs: number;
 }
 
 function num(value: unknown, fallback: number): number {
@@ -83,6 +99,10 @@ export function readSettings(def: TrumaNodeDef): TrumaSettings {
     minIntervalMs: Math.max(0, num(def.minIntervalMs, 1000)),
     captureFile: (def.captureFile ?? '').trim() || undefined,
     logFrames: bool(def.logFrames, false),
+    reconnectMinMs: Math.max(1, num(def.reconnectMinMs, RECONNECT_MIN_MS)),
+    reconnectMaxMs: Math.max(1, num(def.reconnectMaxMs, RECONNECT_MAX_MS)),
+    watchdogIntervalMs: Math.max(1, num(def.watchdogIntervalMs, WATCHDOG_INTERVAL_MS)),
+    silenceWarnMs: Math.max(1, num(def.silenceWarnMs, SILENCE_WARN_MS)),
   };
 }
 
@@ -100,8 +120,14 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
 
     let bus: LinBus | undefined;
     let writer: CaptureWriter | undefined;
+    /**
+     * Set once the capture stream has failed. The file is never reopened
+     * after that: the writer truncates on open, so a reconnect that created a
+     * fresh one would destroy everything recorded before the failure.
+     */
+    let captureFailed = false;
     let closed = false;
-    let reconnectDelay = RECONNECT_MIN_MS;
+    let reconnectDelay = settings.reconnectMinMs;
     let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
     let state: TrumaState = emptyState();
     let lastEmitAt = 0;
@@ -195,6 +221,7 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
         path: settings.port,
         baudRate: settings.baud,
         lowLatency: true,
+        silenceWarnMs: settings.silenceWarnMs,
       });
       bus = next;
 
@@ -245,7 +272,7 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
         return;
       }
 
-      reconnectDelay = RECONNECT_MIN_MS;
+      reconnectDelay = settings.reconnectMinMs;
       startCapture();
       status('yellow', 'ring', 'waiting for the bus');
     };
@@ -259,7 +286,7 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
      * port would do that every few seconds.
      */
     const startCapture = () => {
-      if (!settings.captureFile || writer) return;
+      if (!settings.captureFile || writer || captureFailed) return;
       writer = new CaptureWriter({
         path: settings.captureFile,
         fields: {
@@ -272,8 +299,16 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
           note: 'recorded by a Node-RED flow',
         },
         onError: (err) => {
-          node.error(`capture to ${settings.captureFile} failed: ${err.message}`);
+          node.error(
+            `capture to ${settings.captureFile} failed: ${err.message}. Recording has stopped` +
+              ' and will not resume until the node is redeployed, so the file is not truncated.',
+          );
+          captureFailed = true;
+          // Release the failed writer's sampling timer and histogram; it will
+          // never write again, and leaving them running leaks once per failure.
+          const failed = writer;
           writer = undefined;
+          void failed?.close().catch(() => undefined);
         },
       });
       node.log(`recording raw traffic to ${settings.captureFile}`);
@@ -286,7 +321,7 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
       status('red', 'ring', `${why} · retry in ${Math.round(reconnectDelay / 1000)}s`);
       reconnectTimer = setTimeout(() => {
         reconnectTimer = undefined;
-        reconnectDelay = Math.min(RECONNECT_MAX_MS, reconnectDelay * 2);
+        reconnectDelay = Math.min(settings.reconnectMaxMs, reconnectDelay * 2);
         void connect();
       }, reconnectDelay);
       reconnectTimer.unref?.();
@@ -320,7 +355,7 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
           );
         }
       }
-    }, 5_000);
+    }, settings.watchdogIntervalMs);
     watchdog.unref?.();
 
     // Any input is a request for the current state; this node has nothing to
