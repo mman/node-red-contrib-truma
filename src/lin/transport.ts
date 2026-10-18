@@ -112,7 +112,12 @@ export interface TpMessage {
 
 export interface TpProblem {
   kind: 'problem';
-  reason: 'consecutive-without-first' | 'sequence-gap' | 'first-frame-interrupted' | 'reserved-pci';
+  reason:
+    | 'consecutive-without-first'
+    | 'sequence-gap'
+    | 'nad-mismatch'
+    | 'first-frame-interrupted'
+    | 'reserved-pci';
   detail: string;
 }
 
@@ -195,6 +200,20 @@ export class TpReassembler {
             reason: 'consecutive-without-first',
             detail: `consecutive frame ${frame.sequenceNumber} with no first frame in progress`,
           });
+          return out;
+        }
+        if (frame.nad !== this.nad) {
+          // A continuation addressed to a different node cannot belong to the
+          // message in progress. Splicing it in would hand one slave's bytes
+          // to another's message with no complaint. Never seen on this bus -
+          // the master does not interleave - but three slaves share 0x3D, so
+          // the case is real.
+          out.push({
+            kind: 'problem',
+            reason: 'nad-mismatch',
+            detail: `consecutive frame from NAD 0x${frame.nad.toString(16)} while assembling a message from NAD 0x${this.nad.toString(16)}`,
+          });
+          this.reset();
           return out;
         }
         if (frame.sequenceNumber !== this.nextSequence) {

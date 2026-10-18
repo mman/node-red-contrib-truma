@@ -219,3 +219,22 @@ describe('segment', () => {
     expect(() => segment(0x03, 0xfa, new Uint8Array(0x1000))).toThrow(/too long/);
   });
 });
+
+describe('TpReassembler across node addresses', () => {
+  it('refuses a consecutive frame from a different node address', () => {
+    // Three slaves share 0x3D on the real bus. A continuation addressed to
+    // another node cannot belong to the message in progress, and splicing it
+    // in would hand one slave's bytes to another's message without complaint.
+    const r = new TpReassembler();
+    expect(r.push(hex('03 10 0a bb 01 02 03 04'))).toEqual([]);
+    const out = r.push(hex('01 21 aa bb cc dd ee ff'));
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatchObject({ kind: 'problem', reason: 'nad-mismatch' });
+    expect(r.inProgress).toBe(false);
+    // The right continuation, had it come, would have completed the message.
+    const again = new TpReassembler();
+    again.push(hex('03 10 0a bb 01 02 03 04'));
+    const done = again.push(hex('03 21 05 06 07 08 09 ff'));
+    expect(done[0]).toMatchObject({ kind: 'message', nad: 0x03, sid: 0xbb });
+  });
+});
