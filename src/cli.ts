@@ -149,6 +149,16 @@ export async function runCli(argv: string[], io: CliIO = consoleIO): Promise<num
     return value;
   };
 
+  /** Parse a millisecond offset: any finite non-negative number, including 0. */
+  const millis = (raw: string | undefined, name: string) => {
+    if (raw === undefined) return undefined;
+    const value = Number(raw);
+    if (!Number.isFinite(value) || value < 0) {
+      throw new Error(`${name} wants a number of milliseconds, got "${raw}"`);
+    }
+    return value;
+  };
+
   let options: Options;
   try {
     options = {
@@ -161,8 +171,11 @@ export async function runCli(argv: string[], io: CliIO = consoleIO): Promise<num
       note: values.note,
       json: values.json,
       rechunk: parseRechunk(values.rechunk),
-      from: values.from ? Number.parseFloat(values.from) : undefined,
-      to: values.to ? Number.parseFloat(values.to) : undefined,
+      // Milliseconds; zero is a legitimate start, so not `positive`. A value
+      // that is not a number must be refused rather than parsed to NaN, which
+      // would filter out every event and report an empty capture with exit 0.
+      from: millis(values.from, '--from'),
+      to: millis(values.to, '--to'),
       only: parseId(values.only),
       quiet: values.quiet,
       verify: values.verify,

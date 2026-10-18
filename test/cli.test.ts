@@ -510,3 +510,26 @@ describe('regressions found by adversarial review', () => {
     }
   });
 });
+
+describe('time windows', () => {
+  it('refuses a --from or --to that is not a number rather than returning nothing', async () => {
+    // `--from abc` used to parse to NaN, filter out every event, and exit 0
+    // with an empty listing - indistinguishable from a genuinely empty window.
+    for (const args of [
+      ['decode', join(FIXTURES, 'real-idle-inetbox.lin'), '--from', 'abc'],
+      ['decode', join(FIXTURES, 'real-idle-inetbox.lin'), '--to', 'NaN'],
+      ['decode', join(FIXTURES, 'real-idle-inetbox.lin'), '--from=-5'],
+    ]) {
+      const io = capture();
+      expect(await runCli(args, io), args.join(' ')).toBe(2);
+      expect(io.stderr).toMatch(/--(from|to) wants a number/);
+    }
+  });
+
+  it('accepts zero as a start', async () => {
+    const io = capture();
+    expect(
+      await runCli(['stats', join(FIXTURES, 'real-idle-inetbox.lin'), '--from', '0'], io),
+    ).toBe(0);
+  });
+});
