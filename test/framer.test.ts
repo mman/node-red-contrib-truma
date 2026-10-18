@@ -145,17 +145,57 @@ describe('LinFramer', () => {
       }
     });
 
-    it('discards the same number of bytes from a noisy stream at any chunk size', () => {
-      const noisy = [0xaa, 0xbb, ...stream, 0xcc, 0x55, 0x01, 0xdd];
+    it('discards the same bytes from a noisy stream at any chunk size', () => {
+      // Three kinds of junk, each of which once made the accounting depend on
+      // where the chunk boundary fell: plain noise; a run of zeros longer than
+      // any break, which must count as junk rather than be excused as one; and
+      // zeros right before a coincidental 0x55 that then fails parity - the
+      // zeros look like a break if the PID has not arrived yet, and like junk
+      // if it has, and the two paths have to agree.
+      const noisy = [
+        0xaa,
+        0xbb,
+        ...new Array(MAX_BREAK_BYTES + 2).fill(0x00),
+        ...stream,
+        0xcc,
+        0x00,
+        0x00,
+        0x55,
+        0x01,
+        0xdd,
+        ...stream,
+      ];
       const all = Uint8Array.from(noisy);
+      // Which bytes were discarded, and why. One discard event per push is
+      // inherent when bytes trickle in, so the events are not compared as a
+      // list; the bytes they cover, per reason, must be identical.
+      const discards = (events: LinEvent[]) => {
+        const byReason: Record<string, number[]> = {};
+        for (const e of events) {
+          if (e.kind !== 'discarded') continue;
+          (byReason[e.reason] ??= []).push(...e.bytes);
+        }
+        return Object.fromEntries(
+          Object.entries(byReason).map(([reason, bytes]) => [
+            reason,
+            toHex(Uint8Array.from(bytes)),
+          ]),
+        );
+      };
       const framer0 = new LinFramer();
-      framer0.push(all, 0);
-      const reference = framer0.stats.bytesDiscarded;
-      expect(reference).toBeGreaterThan(0);
+      const reference = discards(framer0.push(all, 0));
+      expect(Object.keys(reference).sort()).toEqual(['parity', 'unsynced']);
+      expect(framer0.stats.bytesDiscarded).toBeGreaterThan(0);
+      // The long zero run is junk and must be in the count.
+      expect(framer0.stats.bytesDiscarded).toBeGreaterThanOrEqual(MAX_BREAK_BYTES + 2);
       for (let size = 1; size <= noisy.length + 2; size += 1) {
         const framer = new LinFramer();
-        chunks(all, size).forEach((part, i) => framer.push(part, i));
-        expect(framer.stats.bytesDiscarded, `chunk size ${size}`).toBe(reference);
+        const events: LinEvent[] = [];
+        chunks(all, size).forEach((part, i) => events.push(...framer.push(part, i)));
+        expect(framer.stats.bytesDiscarded, `chunk size ${size}`).toBe(
+          framer0.stats.bytesDiscarded,
+        );
+        expect(discards(events), `chunk size ${size}`).toEqual(reference);
         expect(significant(feed(noisy, size)), `chunk size ${size}`).toEqual(
           significant(feed(noisy)),
         );

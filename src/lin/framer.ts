@@ -262,8 +262,16 @@ export class LinFramer {
       pidByte = this.buf[sync + 1]!;
       id = validatePid(pidByte);
       if (id !== undefined) break;
-      this.accountPrefix(sync + 1, 'parity', events);
-      this.consume(sync + 1);
+      // Account for the bytes ahead of the false sync exactly as the "PID not
+      // yet arrived" branch above would have, had the chunk boundary fallen
+      // right after the 0x55 - break exemption included - and only then for
+      // the 0x55 itself. Folding both into one 'parity' discard counted the
+      // zeros before the 0x55 here but not there, so bytesDiscarded and the
+      // discard events depended on how the stream happened to be chunked.
+      this.accountPrefix(sync, 'unsynced', events);
+      this.consume(sync);
+      this.accountPrefix(1, 'parity', events);
+      this.consume(1);
       this.stats.parityRejects += 1;
     }
 
