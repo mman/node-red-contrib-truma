@@ -95,6 +95,11 @@ export function importPylog(text: string, options: ImportPylogOptions = {}): Imp
 
   let clock = 0;
   let baseTMs: number | null = null;
+  // A bare clock stamp ("23:59:59,900") wraps at midnight. Without tracking
+  // the wrap, every line after it reads as earlier than the base and the
+  // whole remainder of the log collapses onto the byte-paced fallback.
+  let lastStamped: number | null = null;
+  let dayOffset = 0;
 
   for (const raw of text.split('\n')) {
     const line = raw.trim();
@@ -135,7 +140,9 @@ export function importPylog(text: string, options: ImportPylogOptions = {}): Imp
 
     if (stamped !== undefined) {
       if (baseTMs === null) baseTMs = stamped;
-      clock = Math.max(clock, stamped - baseTMs);
+      if (lastStamped !== null && stamped < lastStamped) dayOffset += 86_400_000;
+      lastStamped = stamped;
+      clock = Math.max(clock, stamped + dayOffset - baseTMs);
     } else {
       // No timestamps in the log: pace it as 9600 baud would have.
       clock += bytes.length * MS_PER_BYTE;

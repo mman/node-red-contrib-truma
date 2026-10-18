@@ -220,3 +220,20 @@ describe('importPylog', () => {
     expect(replayed.state.meta.inetboxPresent).toBe(true);
   });
 });
+
+describe('importPylog across midnight', () => {
+  it('keeps time running forward when a bare clock stamp wraps', () => {
+    // 23:59:59,900 then 00:00:00,100 is 200 ms apart on the wall. Read naively
+    // the second stamp is a day earlier than the base, which collapsed every
+    // later line onto the byte-paced fallback.
+    const got = importPylog(
+      [
+        '23:59:59,900 in < 00 55 d8',
+        '00:00:00,100 in < 00 55 d8',
+        '00:00:01,100 in < 00 55 d8',
+        '',
+      ].join('\n'),
+    );
+    expect(got.events.map((e) => e.tMs)).toEqual([0, 200, 1200]);
+  });
+});
