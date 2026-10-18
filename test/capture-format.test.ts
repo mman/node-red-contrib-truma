@@ -188,3 +188,21 @@ describe('round trip', () => {
     expect(parsed.events[0]).toMatchObject({ text: 'a b' });
   });
 });
+
+describe('event lines with a semicolon', () => {
+  it('keeps the whole text of a note through a round trip', () => {
+    // Data lines may carry a `;` annotation; an event line's text is free-form
+    // and must not be cut at one. formatCapture never writes a `;` itself, but
+    // a note from a tool or a hand edit may.
+    const events: CaptureEvent[] = [
+      { kind: 'rx', tMs: 1, bytes: hex('00 55 d8') },
+      { kind: 'event', tMs: 2, text: 'silence 1.1s; port busy' },
+      { kind: 'rx', tMs: 3, bytes: hex('00 55 d8'), note: 'with; annotation' },
+    ];
+    const text = formatCapture({}, events);
+    const back = parseCapture(text).events;
+    expect(back[1]).toMatchObject({ kind: 'event', text: 'silence 1.1s; port busy' });
+    expect(back[2]).toMatchObject({ kind: 'rx', tMs: 3 });
+    expect(toHex((back[2] as { bytes: Uint8Array }).bytes)).toBe('00 55 d8');
+  });
+});

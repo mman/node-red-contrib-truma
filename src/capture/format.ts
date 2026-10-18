@@ -197,26 +197,29 @@ export class CaptureParser {
       return [];
     }
 
-    // Strip a trailing annotation before splitting, so that notes may contain
-    // anything at all.
-    const semicolon = line.indexOf(';');
-    const note = semicolon === -1 ? undefined : line.slice(semicolon + 1).trim();
-    const body = semicolon === -1 ? line : line.slice(0, semicolon).trimEnd();
-
-    const match = /^(\S+)\s+([<>.!])\s*(.*)$/.exec(body);
+    const match = /^(\S+)\s+([<>.!])\s*(.*)$/.exec(line);
     if (!match) throw new CaptureFormatError(`cannot parse "${rawLine}"`, lineNo);
-    const [, timeText, marker, rest] = match as unknown as [string, string, string, string];
+    const [, timeText, marker, tail] = match as unknown as [string, string, string, string];
 
     const tMs = Number.parseFloat(timeText);
     if (!Number.isFinite(tMs)) {
       throw new CaptureFormatError(`"${timeText}" is not a timestamp`, lineNo);
     }
 
+    // An event line's text is free-form and kept whole: stripping a ';'
+    // annotation from it, as the data lines below do, would cut any note that
+    // happens to contain one and break the format's own round trip.
     if (marker === '!') {
       const out = this.flush();
-      out.push({ kind: 'event', tMs, text: rest.trim() });
+      out.push({ kind: 'event', tMs, text: tail.trim() });
       return out;
     }
+
+    // Data lines may carry a trailing annotation after ';', so that fixtures
+    // can be hand-commented.
+    const semicolon = tail.indexOf(';');
+    const note = semicolon === -1 ? undefined : tail.slice(semicolon + 1).trim();
+    const rest = semicolon === -1 ? tail : tail.slice(0, semicolon).trimEnd();
 
     if (marker === '.') {
       if (!this.open) {
