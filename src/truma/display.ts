@@ -24,7 +24,8 @@ import {
   HEATING_STATUS,
   HEATING_STATUS_2,
   VENT_MODE,
-  VENT_OR_OPERATING_STATUS,
+  VENT_OR_OPERATING_LEVEL,
+  VENT_OR_OPERATING_STATE,
   enumerate,
   tempFromCode,
   voltageFromByte,
@@ -41,7 +42,12 @@ export interface DisplayFields {
   energyMode?: Enumerated;
   energyMode2?: Enumerated;
   ventMode?: Enumerated;
-  ventOrOperatingStatus?: Enumerated;
+  /**
+   * Byte 5 of frame 0x21, split into its two nibbles. See
+   * VENT_OR_OPERATING_LEVEL for why this is not one enumeration.
+   */
+  ventOrOperatingLevel?: Enumerated;
+  ventOrOperatingState?: Enumerated;
   voltage?: number;
   cpPlusDisplayStatus?: Enumerated;
   heatingStatus?: Enumerated;
@@ -97,7 +103,8 @@ export function decodeDisplayFrame(id: number, data: Uint8Array): DisplayFields 
       return {
         currentTempRoom: tempFromCode(low12(data, 0, 1)),
         currentTempWater: tempFromCode(high12(data, 2, 1)),
-        ventOrOperatingStatus: enumerate(VENT_OR_OPERATING_STATUS, data[5]!),
+        ventOrOperatingLevel: enumerate(VENT_OR_OPERATING_LEVEL, data[5]! >> 4),
+        ventOrOperatingState: enumerate(VENT_OR_OPERATING_STATE, data[5]! & 0x0f),
         unknown: unknownBytes(id, data, [3, 4, 6, 7]),
       };
 

@@ -197,13 +197,43 @@ export const VENT_MODE: Readonly<Record<number, string>> = {
   0x0d: 'high',
 };
 
-export const VENT_OR_OPERATING_STATUS: Readonly<Record<number, string>> = {
-  0x01: 'off',
-  0x02: 'on',
-  0x21: 'airvent (?)',
-  0x22: 'on + airvent',
-  0x31: 'error (?)',
-  0x32: 'fatal error',
+/**
+ * Byte 5 of frame 0x21: two independent nibbles, not one enumeration.
+ *
+ * inetbox.py reads this byte as a flat table in which `0x31` means "error" and
+ * `0x32` "fatal error". Real captures say otherwise, and the two halves move
+ * independently:
+ *
+ *   - In a capture of the operator stepping through the ventilation levels, the
+ *     high nibble sweeps 0, 2, 3, 4, 5, 6, 7 with the low nibble fixed at 1 and
+ *     `error_code` zero throughout.
+ *   - In a capture of the heater running on gas, electricity and mix, the high
+ *     nibble stays at 2 while the low nibble moves 1 -> 2 -> 3.
+ *
+ * So `0x31` is a normal state - fan level 3 - and occurs with no error in four
+ * separate captures; `0x32` has never been observed at all. Reporting either as
+ * a fault would tell an owner their heater is broken while it is quietly
+ * running its fan, which is a far worse failure than admitting ignorance.
+ *
+ * The nibbles are therefore exposed separately and labelled only as far as the
+ * evidence goes. What the low nibble counts is not settled: it tracked the
+ * energy source in the mix capture, but 1 also appears with the heater off, so
+ * "operating state" fits better than "source".
+ */
+export const VENT_OR_OPERATING_LEVEL: Readonly<Record<number, string>> = {
+  0: 'none',
+  2: 'level 2',
+  3: 'level 3',
+  4: 'level 4',
+  5: 'level 5',
+  6: 'level 6',
+  7: 'level 7',
+};
+
+export const VENT_OR_OPERATING_STATE: Readonly<Record<number, string>> = {
+  0x1: 'off',
+  0x2: 'on',
+  0x3: 'on (3)',
 };
 
 export const CP_PLUS_DISPLAY_STATUS: Readonly<Record<number, string>> = {

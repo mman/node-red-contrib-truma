@@ -319,15 +319,22 @@ writable prefix.
   driven by the heating buffer alone. A flag that any buffer could set would claim knowledge of
   settings that are all `null`, which is exactly the "unknown versus off" confusion it exists to
   prevent.
-- **An error clears on its own once the cause is gone, but on a scale of hours.** Error 632,
-  raised by asking a dry boiler to heat, decoded as `632` independently of the device's own
-  `632H` SMS report — a cross-check on both the field offset and `errorCodeFromBytes`. It was
-  still latched ten minutes later with the heating already commanded off, which briefly looked
-  like it needed a power cycle; in fact it cleared by itself about five hours after it was
-  raised, and 35 seconds before the Truma was reset. So neither a command removing the cause nor
-  a reset is what clears a fault, and a window of minutes is far too short to tell: anything
-  consuming this must treat a non-zero error code as sticky and not infer that it will go away
-  because the heater has been switched off.
+- **Frame 0x21 byte 5 is two nibbles, not one enumeration.** `inetbox.py` reads it as a flat
+  table in which `0x31` means error and `0x32` fatal error. Real captures disagree: stepping
+  through the ventilation levels sweeps the high nibble 0, 2, 3, 4, 5, 6, 7 with the low nibble
+  fixed at 1 and `error_code` zero throughout, while running the heater on gas, electricity and
+  mix holds the high nibble at 2 and moves the low nibble 1 → 2 → 3. `0x31` therefore occurs
+  with no error in four separate captures and `0x32` has never been seen at all. Reporting a fan
+  level as a fatal error would tell an owner their heater had failed while it was working, so
+  the two halves are decoded separately and a real fault is read from `error_code` and
+  `heatingStatus2` instead.
+- **Error 632 is a protection cutout that needs a physical reset.** It was raised by asking a dry
+  boiler to heat, and it outlasted everything short of the switch: commanding the heating off did
+  not clear it, nor did a full power cycle of the Truma. The error code did read zero for a
+  period in between — followed by an apparently clean ignition — and then 632 returned, so the
+  code alone is not a reliable signal that a fault is resolved. It finally cleared only when the
+  protection switch on the Truma unit itself was pressed by hand. Anything consuming this must
+  treat a non-zero error code as sticky, and must not infer recovery from the code going to zero.
 - **Two readers on one serial device silently split the byte stream.** An orphaned recorder,
   reparented to init after its SSH session died, held `/dev/serial0` for hours and starved every
   later capture. It looks exactly like a dead bus and is very easy to mistake for a finding

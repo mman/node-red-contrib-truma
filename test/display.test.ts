@@ -75,7 +75,10 @@ describe('decodeDisplayFrame 0x21', () => {
     const got = decodeDisplayFrame(LIN_ID.DISPLAY_1, data)!;
     expect(got.currentTempRoom).toBe(19);
     expect(got.currentTempWater).toBe(42.5);
-    expect(got.ventOrOperatingStatus).toMatchObject({ code: 0x22, label: 'on + airvent' });
+    // Byte 5 is two nibbles, not one enumeration: 0x22 is level 2 and state
+    // "on", not the single "on + airvent" code inetbox.py's table implies.
+    expect(got.ventOrOperatingLevel).toMatchObject({ code: 0x2, label: 'level 2' });
+    expect(got.ventOrOperatingState).toMatchObject({ code: 0x2, label: 'on' });
     expect(got.unknown).toEqual({
       frame_21_byte_3: 0x11,
       frame_21_byte_4: 0x22,

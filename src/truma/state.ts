@@ -65,7 +65,8 @@ export interface TrumaDisplay {
   energyMode: Enumerated | null;
   energyMode2: Enumerated | null;
   ventMode: Enumerated | null;
-  ventOrOperatingStatus: Enumerated | null;
+  ventOrOperatingLevel: Enumerated | null;
+  ventOrOperatingState: Enumerated | null;
   cpPlusDisplayStatus: Enumerated | null;
   heatingStatus: Enumerated | null;
   heatingStatus2: Enumerated | null;
@@ -156,7 +157,8 @@ export function emptyState(): TrumaState {
       energyMode: null,
       energyMode2: null,
       ventMode: null,
-      ventOrOperatingStatus: null,
+      ventOrOperatingLevel: null,
+      ventOrOperatingState: null,
       cpPlusDisplayStatus: null,
       heatingStatus: null,
       heatingStatus2: null,
@@ -230,7 +232,8 @@ const DISPLAY_KEYS: readonly (keyof TrumaDisplay)[] = [
   'energyMode',
   'energyMode2',
   'ventMode',
-  'ventOrOperatingStatus',
+  'ventOrOperatingLevel',
+  'ventOrOperatingState',
   'cpPlusDisplayStatus',
   'heatingStatus',
   'heatingStatus2',

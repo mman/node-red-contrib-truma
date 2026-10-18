@@ -83,7 +83,8 @@ export function renderTrumaEvent(event: TrumaEvent): string[] {
       if (f.energyMix) parts.push(`mix ${enumText(f.energyMix)}`);
       if (f.energyMode) parts.push(`mode ${enumText(f.energyMode)}`);
       if (f.ventMode) parts.push(`vent ${enumText(f.ventMode)}`);
-      if (f.ventOrOperatingStatus) parts.push(enumText(f.ventOrOperatingStatus));
+      if (f.ventOrOperatingLevel) parts.push(enumText(f.ventOrOperatingLevel));
+      if (f.ventOrOperatingState) parts.push(enumText(f.ventOrOperatingState));
       if (f.cpPlusDisplayStatus) parts.push(enumText(f.cpPlusDisplayStatus));
       if (f.heatingStatus) parts.push(enumText(f.heatingStatus));
       if (f.heatingStatus2) parts.push(enumText(f.heatingStatus2));

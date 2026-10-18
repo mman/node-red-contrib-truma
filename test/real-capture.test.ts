@@ -1444,3 +1444,64 @@ describe('real capture: the bus master reboots', () => {
     expect(enumerate(OPERATING_STATUS, 5)).toMatchObject({ label: 'on' });
   });
 });
+
+/**
+ * Byte 5 of frame 0x21, which inetbox.py reads as a flat enumeration in which
+ * `0x31` is an error and `0x32` a fatal error. Across the real captures it is
+ * plainly two independent nibbles, and `0x31` is an ordinary running state.
+ *
+ * This matters beyond tidiness: labelling a normal fan level as a fatal error
+ * would tell an owner their heater had failed while it was working.
+ */
+describe('real captures: frame 0x21 byte 5 is two nibbles, not one code', () => {
+  const codesIn = (name: string) => {
+    const result = replay(parseCapture(fixture(name)).events);
+    const seen = new Set<number>();
+    for (const e of result.trumaEvents) {
+      if (e.kind !== 'display' || !e.fields) continue;
+      const level = e.fields.ventOrOperatingLevel;
+      const state = e.fields.ventOrOperatingState;
+      if (level && state) seen.add((level.code << 4) | state.code);
+    }
+    return { codes: [...seen].sort((a, b) => a - b), errorCode: result.state.settings.errorCode };
+  };
+
+  it('sweeps the high nibble through the ventilation levels, with no error', () => {
+    // The operator stepped through the ventilation levels in this one.
+    const { codes, errorCode } = codesIn('real-clockmode-ac-timer-vent.lin');
+    expect(codes).toEqual([0x01, 0x21, 0x31, 0x41, 0x51, 0x61, 0x71]);
+    expect(codes.every((c) => (c & 0x0f) === 1)).toBe(true);
+    expect(errorCode).toBe(0);
+  });
+
+  it('moves the low nibble independently while the high nibble holds', () => {
+    // And ran the heater on gas, electricity and mix in this one.
+    const { codes, errorCode } = codesIn('real-electric-mix.lin');
+    expect(codes).toEqual([0x01, 0x21, 0x22, 0x23]);
+    expect(errorCode).toBe(0);
+  });
+
+  it('does not call 0x31 an error, because four captures show it is not', () => {
+    for (const name of [
+      'real-fan-levels.lin',
+      'real-heat-high-boost.lin',
+      'real-sms-upload-off.lin',
+      'real-master-reboot.lin',
+    ]) {
+      const { codes, errorCode } = codesIn(name);
+      expect(codes).toContain(0x31);
+      expect(errorCode === null || errorCode === 0).toBe(true);
+    }
+  });
+
+  it('reports a genuine fault through error_code, not through this byte', () => {
+    // During error 632 this byte read 0x41 - level 4, state off - which is a
+    // value that also occurs with no error at all. The fault is visible in
+    // error_code and in heatingStatus2, which is where it should be read from.
+    const result = replay(parseCapture(fixture('real-wake-and-error-632.lin')).events);
+    expect(result.state.settings.errorCode).toBe(632);
+    expect(result.state.display.heatingStatus2).toMatchObject({ label: 'error' });
+    expect(result.state.display.ventOrOperatingLevel).toMatchObject({ code: 0x4 });
+    expect(result.state.display.ventOrOperatingState).toMatchObject({ label: 'off' });
+  });
+});
