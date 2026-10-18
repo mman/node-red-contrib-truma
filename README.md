@@ -508,10 +508,14 @@ The surprise is that **one command produces four buffers**, in a fixed order: an
 Both unknown ids are twelve bytes, checksum correctly, and carry the water setpoint, so they
 look boiler-related; their layouts are not worked out.
 
-The **command counter** matters for writing. Every buffer the CP Plus pushes carries counter
+The **command counter** matters for writing. The CP Plus's settings pushes all carry counter
 `0`, but the box's uploads carry an increasing one with irregular steps - `1, 2, 5, 7` for one
-command, then `8, 9, 12, 13` for the next. An implementation has to carry the value forward
-rather than assume it increments by one.
+command, then `8, 9, 12, 13` for the next - and the CP Plus then answers each upload with a
+counter-only `0x0D` buffer that **echoes the box's value back**: an acknowledgement, not a
+counter of its own. So `meta.commandCounter` is taken only from the box's uploads, which is the
+number a writer must continue from, and the echoed value is kept separately as
+`meta.acknowledgedCounter`. An implementation has to carry the value forward rather than assume
+it increments by one.
 
 ## What is not decoded yet
 

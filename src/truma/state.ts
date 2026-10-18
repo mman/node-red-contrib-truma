@@ -101,8 +101,18 @@ export interface TrumaMeta {
   settingsKnown: boolean;
   /** Command ids seen, which says how much of the protocol this bus uses. */
   seenCids: number[];
-  /** Latest command counter observed in a buffer. */
+  /**
+   * Latest command counter the iNet box itself has used, i.e. the value a
+   * writer must continue from. Taken only from the box's own uploads: the CP
+   * Plus's pushes all carry zero, so they would reset this to nothing useful.
+   */
   commandCounter: number | null;
+  /**
+   * The counter the CP Plus last echoed back in its counter-only 0x0D buffer,
+   * which is how it acknowledges an upload. Matches `commandCounter` once the
+   * box's latest upload has been accepted.
+   */
+  acknowledgedCounter: number | null;
   /** True when something other than us is answering as the iNet box. */
   inetboxPresent: boolean;
   /** Last data-pending flag the iNet box published. */
@@ -169,6 +179,7 @@ export function emptyState(): TrumaState {
       settingsKnown: false,
       seenCids: [],
       commandCounter: null,
+      acknowledgedCounter: null,
       inetboxPresent: false,
       dataPendingFlag: null,
       lastFrameTMs: null,
@@ -283,15 +294,30 @@ export function applyEvent(state: TrumaState, event: TrumaEvent): TrumaState {
       const { buffer } = event;
       const meta: TrumaMeta = {
         ...state.meta,
-        commandCounter: buffer.commandCounter,
         lastFrameTMs: event.tMs,
+        lastBufferTMs: event.tMs,
         seenCids: state.meta.seenCids.includes(buffer.cid)
           ? state.meta.seenCids
           : [...state.meta.seenCids, buffer.cid].sort((a, b) => a - b),
       };
       // A buffer coming from the iNet box proves something else is already
       // acting as the slave - which is exactly what we must not collide with.
-      if (event.direction === 'from-inetbox') meta.inetboxPresent = true;
+      if (event.direction === 'from-inetbox') {
+        meta.inetboxPresent = true;
+        // Only the box's own uploads carry the counter a writer must continue
+        // from. The CP Plus's pushes all carry zero, and its counter-only 0x0D
+        // buffer echoes the box's last value back as an acknowledgement; taking
+        // either as "the" counter would hand a future writer a stale number.
+        meta.commandCounter = buffer.commandCounter;
+      } else if (buffer.counterOnly) {
+        meta.acknowledgedCounter = buffer.commandCounter;
+      }
+
+      // A buffer that fails its own checksum, or arrived cut short, is not a
+      // statement of the settings - it is damage, or a layout we have wrong -
+      // and must not be allowed to overwrite good values or to claim that the
+      // settings are now known. It is still recorded as having been seen.
+      if (!buffer.checksumOk || buffer.truncated) return { ...state, meta };
 
       // The counter-only buffer carries no settings.
       if (buffer.counterOnly || !buffer.spec) return { ...state, meta };
@@ -410,6 +436,7 @@ export function diffState(before: TrumaState, after: TrumaState): string[] {
   for (const key of [
     'settingsKnown',
     'commandCounter',
+    'acknowledgedCounter',
     'inetboxPresent',
     'dataPendingFlag',
   ] as const) {

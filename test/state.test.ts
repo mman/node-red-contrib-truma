@@ -21,6 +21,9 @@ import {
 } from './session.js';
 import { encodeFieldsFull } from '../src/truma/fields.js';
 import { tempToCode } from '../src/truma/conversions.js';
+import { replay } from '../src/replay.js';
+import { parseCapture } from '../src/capture/format.js';
+import { fixture } from './helpers.js';
 
 function decode(bytes: number[]): TrumaState {
   const framer = new LinFramer();
@@ -144,9 +147,14 @@ describe('applyEvents', () => {
     expect(decode(displayFrames()).meta.inetboxPresent).toBe(false);
   });
 
-  it('keeps the command counter from the most recent buffer', () => {
+  it('takes the command counter from the iNet box’s uploads, not the CP Plus’s pushes', () => {
+    // The session has the CP Plus pushing with counters 0x11 and 0x13 and the
+    // box uploading with 0x12. A writer continues from the box's number: on
+    // the real bus the CP Plus's pushes all carry zero, so following them
+    // would reset the counter to nothing useful.
     const state = decode(sessionBytes());
-    expect(state.meta.commandCounter).toBe(0x13);
+    expect(state.meta.commandCounter).toBe(0x12);
+    expect(state.meta.acknowledgedCounter).toBeNull();
   });
 
   it('accepts a counter-only buffer without disturbing the settings', () => {
@@ -166,7 +174,10 @@ describe('applyEvents', () => {
         ),
       ),
     );
-    expect(after.meta.commandCounter).toBe(0x42);
+    // The counter-only 0x0D buffer is the CP Plus acknowledging an upload by
+    // echoing its counter; it is not a new counter for a writer to adopt.
+    expect(after.meta.acknowledgedCounter).toBe(0x42);
+    expect(after.meta.commandCounter).toBe(0x12);
     expect(after.settings.targetTempRoom).toBe(21.5);
   });
 
@@ -262,7 +273,8 @@ describe('diffState', () => {
         ),
       ),
     );
-    expect(diffState(base, warmer)).toEqual(['settings.targetTempRoom', 'meta.commandCounter']);
+    // Only the setting: a CP Plus push does not move the command counter.
+    expect(diffState(base, warmer)).toEqual(['settings.targetTempRoom']);
   });
 });
 
@@ -294,5 +306,63 @@ describe('summarise', () => {
       ),
     );
     expect(summarise(state)).toContain('target off');
+  });
+});
+
+describe('applyEvents refuses damaged buffers', () => {
+  it('does not take settings from a buffer that fails its own checksum', () => {
+    // The README calls a failed buffer checksum "the clearest signal that
+    // either the capture is damaged or the layout is misunderstood". Before
+    // this test the state took such a buffer as authoritative and went green.
+    const result = replay(parseCapture(fixture('status-buffer-bad-checksum.lin')).events);
+    expect(result.trumaEvents.some((e) => e.kind === 'status-buffer' && !e.buffer.checksumOk)).toBe(
+      true,
+    );
+    expect(result.state.meta.settingsKnown).toBe(false);
+    expect(result.state.settings.targetTempRoom).toBeNull();
+    // Still recorded as seen, which is what a diagnostic wants to know.
+    expect(result.state.meta.seenCids).toContain(COMMAND_STATUS.cid);
+    expect(result.state.meta.lastBufferTMs).not.toBeNull();
+  });
+
+  it('does not take settings from a buffer that arrived cut short', () => {
+    const full = statusBuffer(COMMAND_STATUS.cid, 1, statusPayload());
+    const cut = full.subarray(0, full.length - 6);
+    const state = decode(transferFrames(LIN_ID.TP_MASTER_TO_SLAVE, SID.DOWNLOAD, cut));
+    expect(state.meta.seenCids).toContain(COMMAND_STATUS.cid);
+    expect(state.meta.settingsKnown).toBe(false);
+    expect(state.settings.targetTempRoom).toBeNull();
+    expect(state.settings.heatingMode).toBeNull();
+  });
+});
+
+describe('command counters on the real bus', () => {
+  it('follows the box’s uploads and the CP Plus’s acknowledgements separately', () => {
+    // One SMS command: the box uploads with counters 1, 2, 5, 7 and the CP
+    // Plus answers the first with a counter-only buffer echoing 1. A writer
+    // continues from 7; the acknowledgement trails it.
+    const eco = replay(parseCapture(fixture('real-sms-upload-eco-40.lin')).events).state.meta;
+    expect(eco.commandCounter).toBe(7);
+    expect(eco.acknowledgedCounter).toBe(1);
+    // The next command's uploads run 8, 9, 12, 13 with no acknowledgement
+    // inside the window.
+    const high = replay(parseCapture(fixture('real-sms-upload-high-60.lin')).events).state.meta;
+    expect(high.commandCounter).toBe(13);
+    expect(high.acknowledgedCounter).toBeNull();
+  });
+
+  it('only ever acknowledges a counter the box actually used', () => {
+    const result = replay(parseCapture(fixture('real-electric-mix.lin')).events);
+    const used = new Set<number>();
+    const acknowledged: number[] = [];
+    for (const e of result.trumaEvents) {
+      if (e.kind !== 'status-buffer') continue;
+      if (e.direction === 'from-inetbox') used.add(e.buffer.commandCounter);
+      else if (e.buffer.counterOnly) acknowledged.push(e.buffer.commandCounter);
+    }
+    expect(acknowledged.length).toBeGreaterThan(10);
+    for (const c of acknowledged) expect(used).toContain(c);
+    // And the CP Plus's own pushes never move the writer's counter.
+    expect(result.state.meta.commandCounter).toBe(Math.max(...used));
   });
 });
