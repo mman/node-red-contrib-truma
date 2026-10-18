@@ -294,6 +294,16 @@ writable prefix.
   never reassigned the address or gave up, and accepted the returning box on its old NAD `0x03`
   within 100 ms. So `PR SET` is a once-ever pairing step, and a node that restarts does not have
   to register again — it simply starts answering.
+- **The master does not re-register its slaves on its own cold boot either.** The whole Truma
+  system was powered down and restarted while recording: the CP Plus lost power for 11 seconds,
+  and on returning it issued no Assign NAD at all — straight to the broadcast enumeration at
+  +1.8 s and the heartbeat at +3.5 s. So the slave table survives in non-volatile memory, and
+  registration really is a once-ever act rather than something to re-handle after a power cut.
+- **A master boot pushes state immediately; joining a running bus does not.** After that reboot
+  the heating settings buffer arrived at +2.4 s and then every two seconds. Arriving mid-stream
+  is a different matter entirely: in the same capture, on a continuously busy bus, the first
+  settings buffer took 98 seconds. The push cadence is driven by what the CP Plus is doing, not
+  by a fixed timer, so a restarting node cannot assume any upper bound on how long it waits.
 - **Answering the broadcast enumeration is how a slave presents itself.** That same Read by
   Identifier goes to NAD `0x7F` carrying a supplier and a function id, and whichever device owns
   that function answers _with its own address_. It runs continuously, not just at registration,
@@ -309,11 +319,15 @@ writable prefix.
   driven by the heating buffer alone. A flag that any buffer could set would claim knowledge of
   settings that are all `null`, which is exactly the "unknown versus off" confusion it exists to
   prevent.
-- **An error does not clear when its cause is removed.** One capture caught a fault clearing once
-  the boiler cooled, which suggested time would do it. A later one does not clear at all: error
-  632, raised by asking a dry boiler to heat, was still latched ten minutes later with the
-  heating already commanded off. The code decoded as `632` independently of the device's own
-  `632H` SMS report, which cross-checks both the field offset and `errorCodeFromBytes`.
+- **An error clears on its own once the cause is gone, but on a scale of hours.** Error 632,
+  raised by asking a dry boiler to heat, decoded as `632` independently of the device's own
+  `632H` SMS report — a cross-check on both the field offset and `errorCodeFromBytes`. It was
+  still latched ten minutes later with the heating already commanded off, which briefly looked
+  like it needed a power cycle; in fact it cleared by itself about five hours after it was
+  raised, and 35 seconds before the Truma was reset. So neither a command removing the cause nor
+  a reset is what clears a fault, and a window of minutes is far too short to tell: anything
+  consuming this must treat a non-zero error code as sticky and not infer that it will go away
+  because the heater has been switched off.
 - **Two readers on one serial device silently split the byte stream.** An orphaned recorder,
   reparented to init after its SSH session died, held `/dev/serial0` for hours and starved every
   later capture. It looks exactly like a dead bus and is very easy to mistake for a finding
@@ -519,6 +533,8 @@ heater on shore power through gas, electricity and mix at both power levels.
 the timers, the wall clock and the ventilation levels.
 `real-reconnect-no-reregistration.lin` is the iNet box being unplugged from a live bus for 50
 seconds and plugged back in, which is what settles whether a restart needs registering again.
+`real-master-reboot.lin` is the whole system powered down and restarted, which is the master's
+own cold boot rather than a slave's.
 `real-wake-and-error-632.lin` catches a bus coming to life with the Combi latched in error 632,
 and is the only capture that begins before the first byte — so it is what the cold-start timings
 are measured from. `real-ac-on-23.lin` also contains a genuine single-bit
