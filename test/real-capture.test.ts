@@ -1345,3 +1345,102 @@ describe('real capture: a cold start that finds the heater in error 632', () => 
     expect(early.state.meta.lastBufferTMs).not.toBeNull();
   });
 });
+
+/**
+ * The whole Truma system powered down and restarted, recorded 2026-10-18. The
+ * operator cut shore power, switched the heater off, pressed the reset button
+ * on the Truma itself, waited for it to come back, and switched the heater on
+ * again. The CP Plus - the bus master - lost power for 11 seconds.
+ *
+ * This is the other half of the restart question. A returning *slave* is
+ * covered by real-reconnect-no-reregistration.lin; this is the master's own
+ * cold boot, which is the case that could have forced registration to be
+ * handled on every startup.
+ */
+describe('real capture: the bus master reboots', () => {
+  const result = replay(parseCapture(fixture('real-master-reboot.lin')).events);
+
+  /** The power cut, read off the bus: the one long silence in the capture. */
+  const outage = (() => {
+    const times = result.linEvents.map((e) => e.tMs);
+    let from = 0;
+    let to = 0;
+    for (let i = 1; i < times.length; i++) {
+      if (times[i]! - times[i - 1]! > to - from) {
+        from = times[i - 1]!;
+        to = times[i]!;
+      }
+    }
+    return { from, to };
+  })();
+
+  it('decodes the reboot without a single error', () => {
+    expect(result.stats.checksumBad).toBe(0);
+    expect(result.stats.transportProblems).toBe(0);
+    expect(result.stats.bytesDiscarded).toBe(0);
+  });
+
+  it('shows the master going silent and coming back', () => {
+    // Everything stops, not just one slave: the master is the only source of
+    // frame headers, so losing it takes the whole bus down.
+    expect(outage.to - outage.from).toBeGreaterThan(8_000);
+  });
+
+  it('does not re-register anything after the master cold boots', () => {
+    // The assertion this fixture exists for. If the CP Plus forgot its slave
+    // table across a power cut it would have to re-enumerate, and our node
+    // would need to implement registration for every power interruption. It
+    // does not: the table survives in non-volatile memory.
+    expect(
+      result.trumaEvents.filter((e) => e.kind === 'service' && e.sid === SID.ASSIGN_NAD),
+    ).toEqual([]);
+  });
+
+  it('resumes the enumeration and the heartbeat within a few seconds', () => {
+    const after = (sid: number) =>
+      result.trumaEvents.find((e) => e.kind === 'service' && e.sid === sid && e.tMs > outage.to)
+        ?.tMs;
+    const enumerated = after(SID.READ_BY_IDENTIFIER)!;
+    const heartbeat = after(SID.HEARTBEAT)!;
+    expect(enumerated - outage.to).toBeLessThan(5_000);
+    expect(heartbeat - outage.to).toBeLessThan(10_000);
+  });
+
+  it('pushes the settings buffer almost immediately, unlike a mid-stream join', () => {
+    // 2.4 s after power returned, then every two seconds. Worth contrasting
+    // with real-wake-and-error-632.lin, where arriving on an already-running
+    // bus meant waiting 39.8 s - and with the untrimmed capture this came
+    // from, where it took 98 s. A booting master volunteers everything; a bus
+    // already in motion makes you wait for its own cadence.
+    const settings = result.trumaEvents.filter(
+      (e) => e.kind === 'status-buffer' && e.buffer.cid === COMMAND_STATUS.cid,
+    );
+    const firstAfter = settings.find((e) => e.tMs > outage.to)!;
+    expect(firstAfter.tMs - outage.to).toBeLessThan(5_000);
+    expect(settings.filter((e) => e.tMs > outage.to).length).toBeGreaterThan(3);
+  });
+
+  it('comes back with the fault gone and the heater lighting normally', () => {
+    // The error had already cleared before the reset - about five hours after
+    // it was raised, and 35 s before the power was cut - so the reboot is not
+    // what cleared it. See the note in the README.
+    expect(result.state.settings.errorCode).toBe(0);
+    expect(result.state.display.heatingStatus2).toMatchObject({ label: 'normal' });
+  });
+
+  it('steps operating status 0 -> 4 -> 5 as the heater is switched on', () => {
+    // A clean ignition with no fault in the way, which is what confirms
+    // OPERATING_STATUS 4 and 5. Code 6 stays as it is: it was brief here but
+    // persisted in an earlier faulted capture, and nothing yet separates them.
+    const codes: number[] = [];
+    for (const e of result.trumaEvents) {
+      if (e.kind !== 'status-buffer' || e.buffer.cid !== COMMAND_STATUS.cid) continue;
+      if (e.tMs < outage.to || !e.buffer.spec) continue;
+      const status = decodeFieldsToObject(e.buffer.spec, e.buffer.payload).operating_status;
+      if (typeof status === 'number' && codes[codes.length - 1] !== status) codes.push(status);
+    }
+    expect(codes.slice(0, 3)).toEqual([0, 4, 5]);
+    expect(enumerate(OPERATING_STATUS, 4)).toMatchObject({ label: 'starting' });
+    expect(enumerate(OPERATING_STATUS, 5)).toMatchObject({ label: 'on' });
+  });
+});
