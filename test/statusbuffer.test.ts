@@ -3,6 +3,7 @@ import {
   COMMAND_STATUS,
   COMMAND_TIME,
   COMMAND_TIMER,
+  decodeFields,
   decodeFieldsToObject,
   encodeFields,
   fieldSize,
@@ -243,8 +244,15 @@ describe('decodeFields', () => {
     const payload = new Uint8Array(COMMAND_STATUS.readLen);
     payload[0x0a] = 1;
     payload[0x0b] = 2; // the mirror disagrees
-    const fields = decodeFieldsToObject(COMMAND_STATUS, payload);
-    expect(fields.energy_mix).toBe(1);
+    // decodeFieldsToObject drops the mismatch report, so it cannot show that
+    // the check ran at all; go through decodeFields, which keeps it.
+    const field = decodeFields(COMMAND_STATUS, payload).find((f) => f.name === 'energy_mix')!;
+    expect(field.value).toBe(1);
+    expect(field.mirrorMismatch).toEqual([0x0b]);
+    // And a payload whose mirror agrees reports nothing.
+    payload[0x0b] = 1;
+    const agreed = decodeFields(COMMAND_STATUS, payload).find((f) => f.name === 'energy_mix')!;
+    expect(agreed.mirrorMismatch).toBeUndefined();
   });
 
   it('skips fields that do not fit a short payload instead of throwing', () => {

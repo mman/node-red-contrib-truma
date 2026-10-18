@@ -16,11 +16,15 @@ import {
   decodeFieldsToObject,
 } from '../src/truma/fields.js';
 import {
+  CLOCK_MODE,
+  CP_PLUS_DISPLAY_STATUS,
   EL_POWER_LEVELS,
   ENERGY_MIX,
   HEATING_MODE,
   OPERATING_STATUS,
   TARGET_TEMP_WATER_VALUES,
+  TEMP_OFF_CODES,
+  VENT_MODE,
   enumerate,
   errorCodeFromBytes,
   tempFromCode,
@@ -28,7 +32,7 @@ import {
 import { encodeStatusBuffer } from '../src/truma/statusbuffer.js';
 import { segment } from '../src/lin/transport.js';
 import { SID, TRUMA_IDENTIFIER, TRUMA_NAD } from '../src/truma/decoder.js';
-import { AC_MODE } from '../src/truma/ac.js';
+import { AC_FAN_SPEED, AC_MODE } from '../src/truma/ac.js';
 import { randomChunks } from './helpers.js';
 import { fixture } from './helpers.js';
 
@@ -1571,4 +1575,256 @@ describe('real captures: the settings push cadence', () => {
     expect(wait).toBeGreaterThan(30_000);
     expect(wait).toBeLessThan(80_000);
   });
+});
+
+/**
+ * Air conditioning, pinned to the two SMS-driven fixtures that attest it.
+ *
+ * These fixtures were previously swept only by the layout-length check, which
+ * meant the AC mode and fan-speed offsets could be swapped, and the AC_MODE and
+ * AC_FAN_SPEED labels transposed, without a single test noticing. The notes on
+ * the fixtures say exactly what was sent, so the decode can be held to it.
+ */
+describe('real captures: air conditioning, held to what the SMS asked for', () => {
+  /** Distinct (mode, fan, target, water) tuples from cid 0x34, in order of first appearance. */
+  const acUploads = (name: string) => {
+    const result = replay(parseCapture(fixture(name)).events);
+    const seen: string[] = [];
+    const out: number[][] = [];
+    for (const e of result.trumaEvents) {
+      if (e.kind !== 'status-buffer' || e.buffer.cid !== COMMAND_AC.cidWrite || !e.buffer.spec)
+        continue;
+      const f = decodeFieldsToObject(e.buffer.spec, e.buffer.payload);
+      const tuple = [f.ac_mode, f.ac_fan_speed, f.ac_target_temp, f.target_temp_water] as number[];
+      const key = tuple.join(',');
+      if (!seen.includes(key)) {
+        seen.push(key);
+        out.push(tuple);
+      }
+    }
+    return { out, result };
+  };
+
+  it('steps cool at 22 °C through low, mid, high and night, then off', () => {
+    // "AC COOL 22C at fan low, mid, high and night, then off" - so mode must
+    // hold at 5 while the fan climbs 0x71..0x74, and the target must be 22 °C
+    // (2950 deci-kelvin) with the water target untouched. A mode/fan or
+    // target/water swap in the layout fails this at once.
+    const { out } = acUploads('real-ac-cool-speeds.lin');
+    expect(out).toEqual([
+      [5, 0x71, 2950, 0],
+      [5, 0x72, 2950, 0],
+      [5, 0x73, 2950, 0],
+      [5, 0x74, 2950, 0],
+      [0, 0x70, 0, 0],
+    ]);
+  });
+
+  it('steps vent through low, mid and high with no target at all', () => {
+    const { out } = acUploads('real-ac-vent-speeds.lin');
+    expect(out).toEqual([
+      [4, 0x71, 0, 0],
+      [4, 0x72, 0, 0],
+      [4, 0x73, 0, 0],
+    ]);
+  });
+
+  it('labels the modes and speeds in the order the operator sent them', () => {
+    expect(enumerate(AC_MODE, 5)).toMatchObject({ label: 'cool' });
+    expect(enumerate(AC_MODE, 4)).toMatchObject({ label: 'vent' });
+    expect(enumerate(AC_MODE, 0)).toMatchObject({ label: 'off' });
+    expect([0x70, 0x71, 0x72, 0x73, 0x74].map((c) => enumerate(AC_FAN_SPEED, c).label)).toEqual([
+      'off',
+      'low',
+      'mid',
+      'high',
+      'night',
+    ]);
+  });
+
+  it('reports the same change on frame 0x08 as in the upload', () => {
+    // Two carriers of the same fact must agree, or one of them is misread.
+    const { result } = acUploads('real-ac-cool-speeds.lin');
+    const seen: string[] = [];
+    for (const e of result.trumaEvents) {
+      if (e.kind !== 'ac' || e.id !== LIN_ID.AC_CHANGE) continue;
+      const key = `${e.fields.mode.code},${e.fields.fanSpeed.code}`;
+      if (!seen.includes(key)) seen.push(key);
+    }
+    expect(seen.slice(0, 4)).toEqual(['5,113', '5,114', '5,115', '5,116']);
+    expect(result.state.ac.targetTemp).toBe(22);
+  });
+
+  it('carries a sensor temperature on 0x17 that drifts, not a constant', () => {
+    // ambientTemp has no other test. Over the vent capture it climbs from
+    // 8.3 °C to 10.0 °C without ever stepping back - a reading, not a code.
+    const result = replay(parseCapture(fixture('real-ac-vent-speeds.lin')).events);
+    const readings = result.trumaEvents
+      .filter((e) => e.kind === 'ac' && e.id === LIN_ID.AC_STATUS)
+      .map((e) => (e.kind === 'ac' ? e.fields.ambientTemp : null))
+      .filter((t): t is number => typeof t === 'number');
+    expect(readings.length).toBeGreaterThan(50);
+    expect(readings[0]).toBe(8.3);
+    expect(readings[readings.length - 1]).toBe(10);
+    for (let i = 1; i < readings.length; i++)
+      expect(readings[i]).toBeGreaterThanOrEqual(readings[i - 1]!);
+    expect(result.state.ac.ambientTemp).toBe(10);
+  });
+});
+
+/**
+ * Tables and offsets that only real data can pin. Each of these survived a
+ * deliberate mutation - a swapped offset or a transposed label - with every
+ * test still green, because nothing asserted a value that distinguished them.
+ */
+describe('real captures: tables that only real data can pin', () => {
+  const buffers = (name: string, cid: number) =>
+    replay(parseCapture(fixture(name)).events)
+      .trumaEvents.filter(
+        (e) => e.kind === 'status-buffer' && e.buffer.cid === cid && e.buffer.spec,
+      )
+      .map((e) =>
+        e.kind === 'status-buffer' ? decodeFieldsToObject(e.buffer.spec!, e.buffer.payload) : {},
+      );
+
+  it('reads clock seconds from the right byte', () => {
+    // The CP Plus pushes its clock once a minute on the minute, so seconds
+    // are almost always zero and a wrong offset reading a constant 1 would
+    // pass a "less than 60" check. The clock was set by hand in these two
+    // captures, which is the only time the seconds carry a value.
+    const seconds = (name: string) =>
+      new Set(buffers(name, COMMAND_TIME.cid).map((f) => f.wall_time_seconds as number));
+    expect(seconds('real-clockmode-ac-timer-vent.lin')).toContain(44);
+    expect(seconds('real-clockmode-ac-timer-vent.lin')).toContain(48);
+    expect(seconds('real-timer-and-clock.lin')).toContain(17);
+    expect(seconds('real-timer-and-clock.lin')).toContain(27);
+  });
+
+  it('reads the clock mode as the operator switched it: 24h, 12h, 24h', () => {
+    const modes = buffers('real-clockmode-ac-timer-vent.lin', COMMAND_TIME.cid).map(
+      (f) => f.clock_mode as number,
+    );
+    expect(new Set(modes)).toEqual(new Set([0, 1]));
+    // It was switched, not merely different between two captures.
+    expect(modes.filter((m, i) => i > 0 && m !== modes[i - 1]).length).toBeGreaterThanOrEqual(1);
+    expect(enumerate(CLOCK_MODE, 0)).toMatchObject({ label: '24h' });
+    expect(enumerate(CLOCK_MODE, 1)).toMatchObject({ label: '12h' });
+  });
+
+  it('labels the ventilation modes as the panel names them', () => {
+    // The SMS captures name the fan mode in their notes: eco for one, high
+    // for the other. The vent capture stepped through all ten fan-only levels.
+    const ventCodes = (name: string) => {
+      const result = replay(parseCapture(fixture(name)).events);
+      const codes = new Set<number>();
+      for (const e of result.trumaEvents) {
+        if (e.kind === 'display' && e.fields?.ventMode) codes.add(e.fields.ventMode.code);
+      }
+      return codes;
+    };
+    expect(ventCodes('real-sms-upload-eco-40.lin')).toContain(0x0b);
+    expect(ventCodes('real-sms-upload-high-60.lin')).toContain(0x0d);
+    expect(enumerate(VENT_MODE, 0x0b)).toMatchObject({ label: 'eco' });
+    expect(enumerate(VENT_MODE, 0x0d)).toMatchObject({ label: 'high' });
+    const levels = ventCodes('real-clockmode-ac-timer-vent.lin');
+    for (let n = 1; n <= 10; n++) {
+      expect(levels).toContain(n);
+      expect(enumerate(VENT_MODE, n)).toMatchObject({ label: `vent ${n}` });
+    }
+  });
+
+  it('shows "heating on" on the panel only while the heater runs', () => {
+    const statuses = (name: string) => {
+      const result = replay(parseCapture(fixture(name)).events);
+      const codes = new Set<number>();
+      for (const e of result.trumaEvents) {
+        if (e.kind === 'display' && e.fields?.cpPlusDisplayStatus)
+          codes.add(e.fields.cpPlusDisplayStatus.code);
+      }
+      return codes;
+    };
+    expect(statuses('real-heat-eco-21-then-23.lin')).toContain(0xf0);
+    expect(statuses('real-idle-inetbox.lin')).not.toContain(0xf0);
+    expect(enumerate(CP_PLUS_DISPLAY_STATUS, 0xf0)).toMatchObject({ label: 'heating on' });
+  });
+
+  it('treats 0xAAAA as "not set", which every idle display frame carries', () => {
+    // Frame 0x20 reads `aa aa` for the room target whenever nothing is set.
+    // Drop 0xAAAA from the off-codes and that decodes to 4096.4 °C.
+    expect(TEMP_OFF_CODES).toContain(0xaaaa);
+    expect(tempFromCode(0xaaaa)).toBeNull();
+    const result = replay(parseCapture(fixture('real-idle-inetbox.lin')).events);
+    const raw = result.linEvents.find((e) => e.kind === 'frame' && e.id === LIN_ID.DISPLAY_0);
+    expect(raw && raw.kind === 'frame' ? [raw.data[0], raw.data[1]] : null).toEqual([0xaa, 0xaa]);
+    expect(result.state.display.targetTempRoom).toBeNull();
+  });
+
+  it('reads the energy buffer’s mix and power from the right bytes', () => {
+    // Gas, electric and mix at 900 W and 1800 W, from the shore-power capture.
+    const energy = buffers('real-electric-mix.lin', COMMAND_ENERGY.cidWrite);
+    expect(energy.length).toBeGreaterThan(3);
+    expect(new Set(energy.map((f) => f.energy_mix))).toEqual(new Set([1, 2, 3]));
+    expect(new Set(energy.map((f) => f.el_power_level))).toEqual(new Set([0, 900, 1800]));
+    expect(new Set(energy.map((f) => f.energy_unknown_01))).toEqual(new Set([0]));
+  });
+});
+
+/**
+ * The chunk-independence property, on every real fixture rather than one.
+ *
+ * Chunk boundaries are where framing bugs live, and each real capture has its
+ * own. Four re-chunkings of each - byte-at-a-time, a fixed odd size, and two
+ * random seeds - must produce the same framed events and the same accounting.
+ */
+describe('real captures: framing is chunk-independent on every fixture', () => {
+  const names = readdirSync(join(__dirname, 'fixtures'))
+    .filter((f) => f.startsWith('real-') && f.endsWith('.lin'))
+    .sort();
+  const shape = (events: unknown[]) =>
+    JSON.stringify(events, (key, value) =>
+      key === 'tMs' || key === 'headerTMs' || key === 'dataStartTMs'
+        ? undefined
+        : value instanceof Uint8Array
+          ? Array.from(value)
+          : value,
+    );
+  const accounting = (r: ReturnType<typeof replay>) => ({
+    frames: r.stats.framesTotal,
+    checksumBad: r.stats.checksumBad,
+    unanswered: r.stats.unansweredTotal,
+    discarded: r.stats.bytesDiscarded,
+    parityRejects: r.stats.parityRejects,
+    buffers: r.stats.statusBuffers,
+    problems: r.stats.transportProblems,
+    pending: r.pendingBytes,
+  });
+
+  it('covers every real fixture', () => {
+    expect(names.length).toBeGreaterThan(20);
+  });
+
+  for (const name of names) {
+    it(`holds for ${name}`, () => {
+      const events = parseCapture(fixture(name)).events;
+      const reference = replay(events);
+      const expected = shape(reference.linEvents);
+      for (const rechunk of [
+        { mode: 'fixed' as const, size: 1 },
+        { mode: 'fixed' as const, size: 7 },
+        { mode: 'random' as const, seed: 3 },
+        { mode: 'random' as const, seed: 99 },
+      ]) {
+        const again = replay(events, { rechunk });
+        expect(again.bytesIn, name).toBe(reference.bytesIn);
+        // Prove the re-chunking happened: byte-at-a-time means one chunk per byte.
+        if (rechunk.mode === 'fixed' && rechunk.size === 1) {
+          expect(again.chunksIn, name).toBe(reference.bytesIn);
+        }
+        expect(shape(again.linEvents), `${name} ${JSON.stringify(rechunk)}`).toBe(expected);
+        expect(accounting(again), `${name} ${JSON.stringify(rechunk)}`).toEqual(
+          accounting(reference),
+        );
+      }
+    });
+  }
 });

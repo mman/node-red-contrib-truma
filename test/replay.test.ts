@@ -27,7 +27,8 @@ describe('replay', () => {
   });
 
   it('produces the same events for every re-chunking', () => {
-    const reference = shape(replay(SESSION).linEvents);
+    const asRecorded = replay(SESSION);
+    const reference = shape(asRecorded.linEvents);
     const modes = [
       { mode: 'fixed' as const, size: 1 },
       { mode: 'fixed' as const, size: 3 },
@@ -36,30 +37,42 @@ describe('replay', () => {
       { mode: 'random' as const, seed: 4242 },
     ];
     for (const rechunk of modes) {
-      expect(shape(replay(SESSION, { rechunk }).linEvents), JSON.stringify(rechunk)).toBe(
-        reference,
-      );
+      const result = replay(SESSION, { rechunk });
+      expect(shape(result.linEvents), JSON.stringify(rechunk)).toBe(reference);
+      // Equal output proves nothing if the re-chunking silently did not
+      // happen, so check that it did: the same bytes, in a different number
+      // of chunks than the capture recorded.
+      expect(result.bytesIn, JSON.stringify(rechunk)).toBe(asRecorded.bytesIn);
+      expect(result.chunksIn, JSON.stringify(rechunk)).not.toBe(asRecorded.chunksIn);
     }
+    expect(replay(SESSION, { rechunk: { mode: 'fixed', size: 1 } }).chunksIn).toBe(
+      asRecorded.bytesIn,
+    );
   });
 
   it('carries each byte’s own timestamp across new chunk boundaries', () => {
     // Re-chunking must not reattribute bytes to the wrong moment, or any
     // timing taken from a replay would be meaningless.
-    // Break, sync and identifier in the first chunk; the data field in the
-    // second. Putting a data byte in the first chunk would make dataStartTMs
-    // legitimately equal the header's time and prove nothing.
+    // Break and sync in the first recorded chunk at t=100; the identifier and
+    // everything after it at t=200. Re-chunked in threes, the first new chunk
+    // is `00 55 7d` and straddles the recorded boundary - so if the replay
+    // stamped a whole chunk with its first byte's time, the identifier would
+    // read 100. It arrived at 200, and must say so.
     const events: CaptureEvent[] = [
-      { kind: 'rx', tMs: 100, bytes: hex('00 55 7d') },
-      { kind: 'rx', tMs: 200, bytes: hex('03 06 f2 17 46 00 1f 00 87') },
+      { kind: 'rx', tMs: 100, bytes: hex('00 55') },
+      { kind: 'rx', tMs: 200, bytes: hex('7d 03 06 f2 17 46 00 1f 00 87') },
     ];
-    const asRecorded = replay(events).linEvents.find((e) => e.kind === 'frame')!;
-    const rechunked = replay(events, { rechunk: { mode: 'fixed', size: 1 } }).linEvents.find(
-      (e) => e.kind === 'frame',
-    )!;
-    if (asRecorded.kind !== 'frame' || rechunked.kind !== 'frame') throw new Error('unreachable');
-    expect(asRecorded.headerTMs).toBe(100);
-    expect(rechunked.headerTMs).toBe(100);
-    expect(rechunked.dataStartTMs).toBe(200);
+    const frameIn = (rechunk?: { mode: 'fixed'; size: number }) => {
+      const found = replay(events, rechunk ? { rechunk } : {}).linEvents.find(
+        (e) => e.kind === 'frame',
+      )!;
+      if (found.kind !== 'frame') throw new Error('unreachable');
+      return found;
+    };
+    expect(frameIn().headerTMs).toBe(200);
+    expect(frameIn({ mode: 'fixed', size: 3 }).headerTMs).toBe(200);
+    expect(frameIn({ mode: 'fixed', size: 3 }).dataStartTMs).toBe(200);
+    expect(frameIn({ mode: 'fixed', size: 1 }).headerTMs).toBe(200);
   });
 
   it('ignores transmitted bytes, which were never input to us', () => {

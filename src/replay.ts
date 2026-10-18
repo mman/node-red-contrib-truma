@@ -52,6 +52,14 @@ export interface ReplayResult {
   notes: { tMs: number; text: string }[];
   /** Bytes still held by the framer when the replay ended. */
   pendingBytes: number;
+  /**
+   * How many chunks were fed to the framer, and how many bytes they carried.
+   * Under re-chunking the chunk count differs from the capture's own, which
+   * is what lets a test prove the re-chunking actually happened rather than
+   * merely that the output matched.
+   */
+  chunksIn: number;
+  bytesIn: number;
 }
 
 /** Split a byte stream the way `rechunk` asks for, preserving timestamps. */
@@ -126,6 +134,8 @@ export function replay(events: Iterable<CaptureEvent>, options: ReplayOptions = 
   const trumaEvents: TrumaEvent[] = [];
   const notes: { tMs: number; text: string }[] = [];
   let lastTMs = 0;
+  let chunksIn = 0;
+  let bytesIn = 0;
 
   const consume = (produced: LinEvent[]) => {
     for (const lin of produced) {
@@ -146,6 +156,8 @@ export function replay(events: Iterable<CaptureEvent>, options: ReplayOptions = 
       continue;
     }
     lastTMs = item.tMs;
+    chunksIn += 1;
+    bytesIn += item.bytes.length;
     consume(framer.push(item.bytes, item.tMs));
   }
 
@@ -158,5 +170,7 @@ export function replay(events: Iterable<CaptureEvent>, options: ReplayOptions = 
     stats,
     notes,
     pendingBytes: framer.pending,
+    chunksIn,
+    bytesIn,
   };
 }
