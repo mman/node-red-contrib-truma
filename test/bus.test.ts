@@ -256,3 +256,36 @@ describe('LinBus', () => {
     await h.bus.close();
   });
 });
+
+describe('LinBus close while the port is still opening', () => {
+  it('releases a port whose open had not completed when close() was called', async () => {
+    // A redeploy can land while a USB adapter is still opening. serialport
+    // reports isOpen false until the open completes, so a close() that only
+    // consulted isOpen would skip port.close() and the device would stay held
+    // by this process for good - every later open failing EBUSY.
+    const h = makeBus({ openDelayMs: 20, bytes: displayFrames() });
+    const opening = h.bus.open();
+    await h.bus.close();
+    await expect(opening).rejects.toThrow(/closed while the port was opening/);
+    expect(h.ports).toHaveLength(1);
+    expect(h.ports[0]!.isOpen).toBe(false);
+    expect(h.bus.isOpen).toBe(false);
+    // And nothing is delivered into a bus that was torn down.
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(h.lin).toEqual([]);
+    // A second close is harmless.
+    await h.bus.close();
+  });
+
+  it('can be opened again afterwards', async () => {
+    const h = makeBus({ openDelayMs: 10, bytes: displayFrames(), intervalMs: 1 });
+    const first = h.bus.open();
+    await h.bus.close();
+    await expect(first).rejects.toThrow();
+    await h.bus.open();
+    expect(h.bus.isOpen).toBe(true);
+    expect(h.ports).toHaveLength(2);
+    await h.bus.close();
+    expect(h.ports[1]!.isOpen).toBe(false);
+  });
+});

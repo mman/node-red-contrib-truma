@@ -81,6 +81,11 @@ export class LinBus extends EventEmitter {
 
   private port?: SerialLike;
   private closing = false;
+  /**
+   * Settles once an in-flight open() has finished, including any port close
+   * the open path performs itself. close() waits on it; see open() for why.
+   */
+  private opening?: Promise<void>;
   private readonly now: () => number;
   private readonly options: LinBusOptions;
 
@@ -132,9 +137,33 @@ export class LinBus extends EventEmitter {
       if (!this.closing) this.emit('close');
     });
 
-    await new Promise<void>((resolve, reject) => {
-      port.open((err) => (err ? reject(err) : resolve()));
-    });
+    // Opening is not instant - a USB adapter takes tens of milliseconds - and
+    // close() can be called in the gap. serialport reports isOpen false until
+    // the open completes, so a close() that merely checked isOpen would skip
+    // port.close() and the device would stay held by this process for good:
+    // every later open fails EBUSY, and the orphaned port keeps delivering
+    // data into a node that has been torn down. So the open path checks for a
+    // close that landed meanwhile and releases the port itself.
+    const inFlight = (async () => {
+      try {
+        await new Promise<void>((resolve, reject) => {
+          port.open((err) => (err ? reject(err) : resolve()));
+        });
+      } catch (err) {
+        if (this.port === port) this.port = undefined;
+        throw err;
+      }
+      if (this.closing || this.port !== port) {
+        await new Promise<void>((resolve) => port.close(() => resolve()));
+        throw new Error('bus closed while the port was opening');
+      }
+    })();
+    this.opening = inFlight.catch(() => undefined);
+    try {
+      await inFlight;
+    } finally {
+      this.opening = undefined;
+    }
 
     this.startWatchdog();
     this.emit('open');
@@ -145,6 +174,13 @@ export class LinBus extends EventEmitter {
     this.stopTimers();
     const port = this.port;
     this.port = undefined;
+    if (this.opening) {
+      // The open path sees `closing` once the port's callback fires, closes
+      // the port, and settles `opening` only after that - so the port really
+      // is released by the time this returns.
+      await this.opening;
+      return;
+    }
     if (!port) return;
     await new Promise<void>((resolve) => {
       if (!port.isOpen) return resolve();

@@ -31,6 +31,12 @@ export interface FakePortOptions {
   openError?: Error;
   /** Emit an error once open. */
   errorAfterOpen?: Error;
+  /**
+   * Complete the open asynchronously, this many milliseconds later - as a USB
+   * adapter does. Like the real serialport, `isOpen` stays false until then,
+   * which is the window a close() can land in.
+   */
+  openDelayMs?: number;
 }
 
 export class FakePort extends EventEmitter implements SerialLike {
@@ -55,17 +61,21 @@ export class FakePort extends EventEmitter implements SerialLike {
       cb?.(this.fake.openError);
       return;
     }
-    this.isOpen = true;
-    cb?.(null);
-    if (this.fake.errorAfterOpen) {
-      queueMicrotask(() => this.emit('error', this.fake.errorAfterOpen));
-    }
-    const interval = this.fake.intervalMs ?? 0;
-    if (interval === 0) {
-      queueMicrotask(() => this.flushAll());
-    } else {
-      this.timer = setInterval(() => this.deliverOne(), interval);
-    }
+    const complete = () => {
+      this.isOpen = true;
+      cb?.(null);
+      if (this.fake.errorAfterOpen) {
+        queueMicrotask(() => this.emit('error', this.fake.errorAfterOpen));
+      }
+      const interval = this.fake.intervalMs ?? 0;
+      if (interval === 0) {
+        queueMicrotask(() => this.flushAll());
+      } else {
+        this.timer = setInterval(() => this.deliverOne(), interval);
+      }
+    };
+    if (this.fake.openDelayMs) setTimeout(complete, this.fake.openDelayMs);
+    else complete();
   }
 
   close(cb?: (err: Error | null) => void): void {
@@ -76,9 +86,12 @@ export class FakePort extends EventEmitter implements SerialLike {
     queueMicrotask(() => this.emit('close'));
   }
 
-  /** Deliver everything still queued, right now. */
+  /** Deliver everything still queued, right now - unless the port has closed meanwhile. */
   flushAll(): void {
-    while (this.queue.length > 0) this.deliverOne();
+    // deliverOne() returns without dequeuing when the port is closed, so a
+    // close that lands between open and this flush would otherwise spin here
+    // forever - a synchronous hang that no test timeout can interrupt.
+    while (this.isOpen && this.queue.length > 0) this.deliverOne();
   }
 
   /** Deliver the next chunk, if the port is open. */
