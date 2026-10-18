@@ -113,12 +113,17 @@ export function handshakeFrames(breakBytes = 1): number[] {
   ];
 }
 
-/** A heartbeat request and its answer. */
+/**
+ * A heartbeat request and its answer, byte for byte as the real bus carries
+ * them: the request is a five-byte single frame `b9 00 1f 00 00` (372 of 372
+ * occurrences across the real captures), not the three-byte one inetbox.py's
+ * notes suggest.
+ */
 export function heartbeatFrames(breakBytes = 1): number[] {
   return [
     ...wireFrame(
       LIN_ID.TP_MASTER_TO_SLAVE,
-      padFF([TRUMA_NAD, 0x03, SID.HEARTBEAT, 0x00, 0x1f]),
+      padFF([TRUMA_NAD, 0x05, SID.HEARTBEAT, 0x00, 0x1f, 0x00, 0x00]),
       breakBytes,
     ),
     ...wireFrame(LIN_ID.TP_SLAVE_TO_MASTER, padFF([TRUMA_NAD, 0x02, 0xf9, 0x00]), breakBytes),
@@ -169,10 +174,18 @@ export function sessionBytes(options: SessionOptions = {}): number[] {
   out.push(...wireHeader(LIN_ID.TP_SLAVE_TO_MASTER, breakBytes));
 
   // CP Plus asks for an upload; the iNet box sends a settings buffer back.
+  // The request is segmented on the real bus - a first frame advertising
+  // eleven bytes, then one consecutive frame - in 93 of 93 occurrences across
+  // the real captures. A single-frame request would be a different protocol.
   out.push(
     ...wireFrame(
       LIN_ID.TP_MASTER_TO_SLAVE,
-      padFF([TRUMA_NAD, 0x03, SID.REQUEST_UPLOAD, 0x00, 0x1f]),
+      [TRUMA_NAD, 0x10, 0x0b, SID.REQUEST_UPLOAD, 0x00, 0x1f, 0x00, 0x1e],
+      breakBytes,
+    ),
+    ...wireFrame(
+      LIN_ID.TP_MASTER_TO_SLAVE,
+      [TRUMA_NAD, 0x21, 0x00, 0x00, 0x22, 0xff, 0xff, 0xff],
       breakBytes,
     ),
   );
