@@ -1312,15 +1312,26 @@ describe('real capture: a cold start that finds the heater in error 632', () => 
     expect(result.state.display.cpPlusDisplayStatus).toMatchObject({ code: 0x60 });
   });
 
-  it('holds the error for the whole window rather than clearing it', () => {
-    // An earlier capture caught an error clearing once the boiler cooled. This
-    // one does not clear at all: it is still latched ten minutes later, with
-    // the heating already commanded off, and the operator expected to need a
-    // power cycle. So a command that removes the cause does not clear a fault,
-    // and neither does time alone.
+  it('alternates the error code between zero and 632 across consecutive pushes', () => {
+    // Reading the final value alone would say "632 throughout", which is how
+    // this was first mis-summarised. The field actually flickers: the operator
+    // reports 632 showing while the heating runs, clearing when everything is
+    // off, and returning when heating resumes, so it reports what is currently
+    // detected rather than recording that a fault occurred. Every one of these
+    // buffers is byte-identical apart from the two error bytes and a drifting
+    // room temperature, so nothing in the framing explains it yet.
+    const codes: number[] = [];
+    for (const e of result.trumaEvents) {
+      if (e.kind !== 'status-buffer' || e.buffer.cid !== COMMAND_STATUS.cid) continue;
+      if (!e.buffer.spec) continue;
+      const raw = decodeFieldsToObject(e.buffer.spec, e.buffer.payload).error_code;
+      if (raw instanceof Uint8Array) codes.push(errorCodeFromBytes(raw));
+    }
+    expect(new Set(codes)).toEqual(new Set([0, 632]));
+    // It changes value more than once, i.e. it is not a single transition.
+    const transitions = codes.filter((c, i) => i > 0 && c !== codes[i - 1]).length;
+    expect(transitions).toBeGreaterThan(1);
     expect(result.state.settings.heatingMode).toMatchObject({ label: 'off' });
-    const span = events[events.length - 1]!.tMs - events[0]!.tMs;
-    expect(span).toBeGreaterThan(100_000);
   });
 
   it('learns the clock well before it learns the settings', () => {
@@ -1503,5 +1514,61 @@ describe('real captures: frame 0x21 byte 5 is two nibbles, not one code', () => 
     expect(result.state.display.heatingStatus2).toMatchObject({ label: 'error' });
     expect(result.state.display.ventOrOperatingLevel).toMatchObject({ code: 0x4 });
     expect(result.state.display.ventOrOperatingState).toMatchObject({ label: 'off' });
+  });
+});
+
+/**
+ * How often the CP Plus pushes its settings, measured rather than assumed.
+ *
+ * This sets the expectation a restarting node has to live with: it cannot ask
+ * for the settings, so it waits for the next push, and the phase of that cycle
+ * is what decides whether the wait is two seconds or a minute.
+ */
+describe('real captures: the settings push cadence', () => {
+  const pushIntervals = (name: string) => {
+    const result = replay(parseCapture(fixture(name)).events);
+    const times = result.trumaEvents
+      .filter((e) => e.kind === 'status-buffer' && e.buffer.cid === COMMAND_STATUS.cid)
+      .map((e) => e.tMs);
+    return times.slice(1).map((t, i) => t - times[i]!);
+  };
+
+  it('settles to roughly a minute when nothing is changing', () => {
+    // Three captures of an unchanging system. Every gap longer than the
+    // change-driven bursts lands in a narrow band around a minute, which is
+    // what makes it a cycle rather than a coincidence.
+    const quiet = [
+      'real-error-632.lin',
+      'real-error-clears-and-silent-query.lin',
+      'real-timer-modes.lin',
+    ].flatMap((name) => pushIntervals(name).filter((d) => d > 30_000));
+    expect(quiet.length).toBeGreaterThan(5);
+    for (const d of quiet) {
+      expect(d).toBeGreaterThan(50_000);
+      expect(d).toBeLessThan(80_000);
+    }
+  });
+
+  it('bursts about every two seconds when a setting changes', () => {
+    // Changing something does not wait for the cycle: the CP Plus pushes
+    // immediately and then repeats while the change settles.
+    const burst = pushIntervals('real-heat-eco-21-then-23.lin').filter((d) => d < 10_000);
+    expect(burst.length).toBeGreaterThan(2);
+    for (const d of burst) expect(d).toBeGreaterThan(1_000);
+  });
+
+  it('is the reason a cold start can wait 40 s or 98 s for the same bus', () => {
+    // Neither figure is anomalous: both are a random phase against the same
+    // cycle. Worth keeping as the justification for persisting last-known
+    // state rather than showing nothing until the next push arrives.
+    const events = parseCapture(fixture('real-wake-and-error-632.lin')).events;
+    const result = replay(events);
+    const firstByte = events.find((e) => e.kind === 'rx')!.tMs;
+    const firstSettings = result.trumaEvents.find(
+      (e) => e.kind === 'status-buffer' && e.buffer.cid === COMMAND_STATUS.cid,
+    )!.tMs;
+    const wait = firstSettings - firstByte;
+    expect(wait).toBeGreaterThan(30_000);
+    expect(wait).toBeLessThan(80_000);
   });
 });

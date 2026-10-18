@@ -299,11 +299,13 @@ writable prefix.
   and on returning it issued no Assign NAD at all — straight to the broadcast enumeration at
   +1.8 s and the heartbeat at +3.5 s. So the slave table survives in non-volatile memory, and
   registration really is a once-ever act rather than something to re-handle after a power cut.
-- **A master boot pushes state immediately; joining a running bus does not.** After that reboot
-  the heating settings buffer arrived at +2.4 s and then every two seconds. Arriving mid-stream
-  is a different matter entirely: in the same capture, on a continuously busy bus, the first
-  settings buffer took 98 seconds. The push cadence is driven by what the CP Plus is doing, not
-  by a fixed timer, so a restarting node cannot assume any upper bound on how long it waits.
+- **The settings buffer is pushed about every minute at rest, and at once on change.** Across
+  the captures the interval between consecutive `0x33` pushes on an unchanging system is 57-72
+  seconds, clustered around 60-68; when a setting changes, extra pushes follow roughly two
+  seconds apart. A booting master is the exception and volunteers everything immediately - after
+  a power cycle the settings arrived at +2.4 s. So a node joining a bus already in motion waits
+  on the phase of that ~65 second cycle, which is why the measured waits were 39.8 s in one
+  capture and 98 s in another.
 - **Answering the broadcast enumeration is how a slave presents itself.** That same Read by
   Identifier goes to NAD `0x7F` carrying a supplier and a function id, and whichever device owns
   that function answers _with its own address_. It runs continuously, not just at registration,
@@ -328,13 +330,22 @@ writable prefix.
   level as a fatal error would tell an owner their heater had failed while it was working, so
   the two halves are decoded separately and a real fault is read from `error_code` and
   `heatingStatus2` instead.
-- **Error 632 is a protection cutout that needs a physical reset.** It was raised by asking a dry
-  boiler to heat, and it outlasted everything short of the switch: commanding the heating off did
-  not clear it, nor did a full power cycle of the Truma. The error code did read zero for a
-  period in between — followed by an apparently clean ignition — and then 632 returned, so the
-  code alone is not a reliable signal that a fault is resolved. It finally cleared only when the
-  protection switch on the Truma unit itself was pressed by hand. Anything consuming this must
-  treat a non-zero error code as sticky, and must not infer recovery from the code going to zero.
+- **`error_code` reports what is currently detected, not a latched fault log.** Error 632 was
+  raised by asking a dry boiler to heat. Operationally it appears on the panel while the heating
+  runs, clears from the panel once everything is off, and returns hours later when heating is
+  started again — so it tracks heating attempts rather than recording that a fault ever happened.
+  The underlying condition outlasted all of that: it was finally fixed only by pressing the
+  protection switch on the Truma unit by hand, which neither commanding the heating off nor a
+  full power cycle of the system achieved.
+
+  Sampling the field once is therefore not enough. In one capture it alternated `0` → `632` →
+  `0` → `632` across consecutive pushes seconds apart, while in another it read `632` steadily
+  for 140 s and in a third went to `0` and stayed there for 270 s. What drives the alternation is
+  not modelled yet; every one of those buffers was `from-cp-plus`, SID `0xBB`, read form, and
+  byte-identical apart from the two error bytes and a drifting room temperature. Until it is
+  understood, treat a non-zero code as significant, do not treat a zero reading as proof of
+  health, and report it alongside the heating state rather than on its own.
+
 - **Two readers on one serial device silently split the byte stream.** An orphaned recorder,
   reparented to init after its SSH session died, held `/dev/serial0` for hours and starved every
   later capture. It looks exactly like a dead bus and is very easy to mistake for a finding
