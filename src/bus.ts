@@ -54,6 +54,12 @@ export interface LinBusOptions extends PortOptions {
   silenceWarnMs?: number;
   discardReportMs?: number;
   idleFlushMs?: number;
+  /**
+   * How to obtain the port. The default is the receive-only port; the worker
+   * that emulates the iNet box passes in a writable one, which this class
+   * still treats as read-only - it only ever listens.
+   */
+  openPort?: (options: PortOptions) => SerialLike;
 }
 
 export interface LinBusEvents {
@@ -104,6 +110,11 @@ export class LinBus extends EventEmitter {
     super();
     this.options = options;
     this.now = options.now ?? monotonicMs;
+    // Events are taken from the framer eagerly rather than from push()'s
+    // return value, so that everything framed ahead of a header has been
+    // handled - decoded, and seen by a slave - before the header hook fires.
+    // For a listener the order is the same either way.
+    this.framer.onEvents = (events) => this.handleLin(events);
   }
 
   /** Milliseconds since the capture started; the capture file's time base. */
@@ -126,7 +137,7 @@ export class LinBus extends EventEmitter {
     this.startedAt = this.now();
     this.discardWindowStart = this.startedAt;
 
-    const port = createPort(this.options);
+    const port = (this.options.openPort ?? createPort)(this.options);
     this.port = port;
 
     port.on('data', (chunk: Buffer | Uint8Array) => this.onData(chunk));

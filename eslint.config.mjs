@@ -43,7 +43,13 @@ export default tseslint.config(
             'node:worker_threads',
             'node:perf_hooks',
           ],
-          patterns: ['**/serial.js', '**/bus.js', '**/capture/writer.js', '**/capture/reader.js'],
+          patterns: [
+            '**/serial.js',
+            '**/serial-tx.js',
+            '**/bus.js',
+            '**/capture/writer.js',
+            '**/capture/reader.js',
+          ],
         },
       ],
       'no-restricted-globals': [
@@ -55,6 +61,27 @@ export default tseslint.config(
         {
           name: 'setInterval',
           message: 'The pure core must not use timers; take tMs as an argument.',
+        },
+      ],
+    },
+  },
+  {
+    // The write path. Only the worker that emulates the iNet box, and the CLI
+    // command that runs it in-process, may obtain a port that can transmit;
+    // the node's passive mode and every other module stay unable to, by
+    // construction. Tests may, to drive the fakes.
+    files: ['src/**/*.ts'],
+    ignores: ['src/worker-core.ts', 'src/worker.ts', 'src/cli.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['**/serial-tx.js'],
+              message: 'Only the iNet box worker may transmit; see src/serial-tx.ts.',
+            },
+          ],
         },
       ],
     },

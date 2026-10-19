@@ -1,0 +1,147 @@
+/**
+ * The messages between the Node-RED node and the worker thread that owns the
+ * serial port and answers as the iNet box.
+ *
+ * Pure types and two tiny helpers. The worker is the only place that can
+ * transmit, so everything the node wants done on the bus is a message here,
+ * and everything the node learns comes back as one. A version number guards
+ * against a node and a worker from different builds talking past each other,
+ * which can happen when a package is updated under a running Node-RED.
+ */
+
+import type { TrumaCommandInput } from './truma/command.js';
+import type { CommandPhase } from './truma/slave.js';
+import type { TrumaEvent } from './truma/decoder.js';
+import type { TrumaState } from './truma/state.js';
+
+export const PROTOCOL_VERSION = 1;
+
+/**
+ * What the worker is allowed to do on the bus.
+ *
+ *  - `passive`  listens only, through the receive-only port type.
+ *  - `dry-run`  computes every answer it would send and reports it; never writes.
+ *  - `active`   answers as the iNet box, once the collision guard has passed.
+ */
+export type WorkerMode = 'passive' | 'dry-run' | 'active';
+
+export interface WorkerOpenOptions {
+  port: string;
+  baud: number;
+  mode: WorkerMode;
+  /** How long to listen for another iNet box before enabling transmission. */
+  listenMs?: number;
+  /** Command counter to continue from, e.g. one persisted from an earlier run. */
+  counterStart?: number | null;
+  /** Upload the box's full sequence or inetbox.py's single buffer. */
+  sequence?: 'full' | 'minimal';
+  /** Report every decoded event, not just state changes. */
+  events?: boolean;
+  /** Report raw chunks, for a capture file. */
+  chunks?: boolean;
+  /** Report state no more often than this. */
+  stateIntervalMs?: number;
+  /** Artificial delay before each response, for the latency experiment only. */
+  responseDelayMs?: number;
+  silenceWarnMs?: number;
+  defaultTargetTempRoom?: number;
+}
+
+/** Node → worker. */
+export type ToWorker =
+  | { type: 'open'; options: WorkerOpenOptions }
+  | { type: 'close' }
+  | { type: 'set-mode'; mode: WorkerMode }
+  | { type: 'command'; id: string; input: TrumaCommandInput }
+  | { type: 'cancel'; id: string }
+  | { type: 'get-state' }
+  | { type: 'enable-tx' };
+
+export type TxDisableReason =
+  'foreign-answer' | 'echo-mismatch' | 'echo-missing' | 'mode' | 'guard';
+
+export interface WorkerStats {
+  framer: {
+    bytesIn: number;
+    frames: number;
+    checksumBad: number;
+    bytesDiscarded: number;
+    unansweredHeaders: number;
+  };
+  slave: {
+    headers: number;
+    sent: number;
+    echoOk: number;
+    echoMismatch: number;
+    echoMissing: number;
+    foreignAnswers: number;
+    staleDropped: number;
+    uploads: number;
+  };
+  /** From the PID byte's arrival to the write call, and to the echo's arrival. */
+  latency: {
+    headerToWrite: { n: number; p50: number; p99: number; max: number };
+    headerToEcho: { n: number; p50: number; p99: number; max: number };
+  };
+  /** Event-loop delay inside the worker, p99 in ms. */
+  loopDelayP99: number;
+}
+
+/** Worker → node. */
+export type FromWorker =
+  | { type: 'ready'; protocolVersion: number }
+  | { type: 'opened'; mode: WorkerMode }
+  | { type: 'closed'; reason: string }
+  | { type: 'error'; message: string; fatal: boolean }
+  | { type: 'state'; state: TrumaState; seq: number }
+  | { type: 'events'; events: TrumaEvent[] }
+  | { type: 'chunk'; kind: 'rx' | 'tx'; tMs: number; bytes: Uint8Array }
+  | {
+      type: 'would-tx';
+      tMs: number;
+      id: number;
+      tag: string;
+      bytes: Uint8Array;
+      decidedAfterMs: number;
+    }
+  | { type: 'stats'; stats: WorkerStats }
+  | {
+      type: 'tx-state';
+      mode: WorkerMode;
+      txEnabled: boolean;
+      reason?: TxDisableReason;
+      detail?: string;
+    }
+  | {
+      type: 'guard';
+      phase: 'listening' | 'passed' | 'failed' | 'waiting';
+      detail: string;
+      listenedMs: number;
+    }
+  | { type: 'command-update'; id: string; phase: CommandPhase; detail: string; counters?: number[] }
+  | { type: 'presence'; busActive: boolean; lastPollTMs: number | null; foreignInetbox: boolean }
+  | { type: 'silence'; forMs: number; recovered: boolean }
+  | { type: 'log'; level: 'log' | 'warn' | 'error'; text: string };
+
+/** Refuse a message from a different build rather than guessing at it. */
+export function assertProtocolVersion(version: number): void {
+  if (version !== PROTOCOL_VERSION) {
+    throw new Error(
+      `worker protocol version ${version} does not match this node's ${PROTOCOL_VERSION}; restart Node-RED after updating the package`,
+    );
+  }
+}
+
+/** Summarise a latency sample set, for stats messages. */
+export function summariseLatency(samples: number[]): {
+  n: number;
+  p50: number;
+  p99: number;
+  max: number;
+} {
+  if (samples.length === 0) return { n: 0, p50: 0, p99: 0, max: 0 };
+  const sorted = [...samples].sort((a, b) => a - b);
+  const at = (q: number) =>
+    sorted[Math.min(sorted.length - 1, Math.floor(q * (sorted.length - 1)))]!;
+  return { n: sorted.length, p50: at(0.5), p99: at(0.99), max: sorted[sorted.length - 1]! };
+}

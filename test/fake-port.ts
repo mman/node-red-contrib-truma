@@ -14,8 +14,15 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseCapture } from '../src/capture/format.js';
 import type { PortOptions, SerialLike } from '../src/serial.js';
+import type { WritableSerialLike } from '../src/serial-tx.js';
 
 export interface FakePortOptions {
+  /** For a writable fake: how long after a write its echo comes back on RX. */
+  echoDelayMs?: number;
+  /** For a writable fake: swallow every echo (TX not wired). */
+  dropEcho?: boolean;
+  /** For a writable fake: flip this byte of every echo, as a collision would. */
+  corruptEchoByte?: number;
   /** Bytes to deliver once open. */
   bytes?: Uint8Array | number[];
   /** Deliver a committed fixture by name, without the `.lin` suffix. */
@@ -49,7 +56,7 @@ export class FakePort extends EventEmitter implements SerialLike {
 
   constructor(
     portOptions: PortOptions,
-    private readonly fake: FakePortOptions = {},
+    protected readonly fake: FakePortOptions = {},
   ) {
     super();
     this.openOptions = portOptions;
@@ -190,6 +197,75 @@ export function fakePortFactory(fake: FakePortOptions = {}): {
   return {
     factory: (options: PortOptions) => {
       const port = new FakePort(options, fake);
+      ports.push(port);
+      return port;
+    },
+    ports,
+  };
+}
+
+/**
+ * A port that can transmit, and that echoes what it transmits back on RX the
+ * way a single-wire LIN transceiver does - after a delay, corrupted, or not at
+ * all, as the options say. Everything written is kept for assertions.
+ */
+export class FakeWritablePort extends FakePort implements WritableSerialLike {
+  /** Every write, in order, as the bytes handed to write(). */
+  readonly written: Uint8Array[] = [];
+  private echoTimers: ReturnType<typeof setTimeout>[] = [];
+
+  constructor(portOptions: PortOptions, fake: FakePortOptions = {}) {
+    super(portOptions, fake);
+  }
+
+  write(data: Uint8Array, cb?: (err: Error | null | undefined) => void): boolean {
+    if (!this.isOpen) {
+      cb?.(new Error('Port is not open'));
+      return false;
+    }
+    const bytes = Uint8Array.from(data);
+    this.written.push(bytes);
+    const fake = this.fake;
+    if (!fake.dropEcho) {
+      const echo = Uint8Array.from(bytes);
+      if (fake.corruptEchoByte !== undefined && fake.corruptEchoByte < echo.length) {
+        echo[fake.corruptEchoByte] = echo[fake.corruptEchoByte]! ^ 0xff;
+      }
+      const deliver = () => {
+        if (this.isOpen) this.emit('data', Buffer.from(echo));
+      };
+      const delay = fake.echoDelayMs ?? 0;
+      if (delay === 0) queueMicrotask(deliver);
+      else this.echoTimers.push(setTimeout(deliver, delay));
+    }
+    cb?.(null);
+    return true;
+  }
+
+  drain(cb?: (err: Error | null) => void): void {
+    cb?.(null);
+  }
+
+  flush(cb?: (err: Error | null) => void): void {
+    cb?.(null);
+  }
+
+  override close(cb?: (err: Error | null) => void): void {
+    for (const t of this.echoTimers) clearTimeout(t);
+    this.echoTimers = [];
+    super.close(cb);
+  }
+}
+
+/** Install a factory producing writable fakes, collecting them as fakePortFactory does. */
+export function fakeWritablePortFactory(fake: FakePortOptions = {}): {
+  factory: (options: PortOptions) => WritableSerialLike;
+  ports: FakeWritablePort[];
+} {
+  const ports: FakeWritablePort[] = [];
+  return {
+    factory: (options: PortOptions) => {
+      const port = new FakeWritablePort(options, fake);
       ports.push(port);
       return port;
     },

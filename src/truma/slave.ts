@@ -22,7 +22,7 @@ import type { LinFrame } from '../lin/framer.js';
 import type { TrumaEvent } from './decoder.js';
 import { TRUMA_NAD } from './decoder.js';
 import { nextCommandCounter } from './statusbuffer.js';
-import { COMMAND_AC, COMMAND_STATUS } from './fields.js';
+import { COMMAND_STATUS } from './fields.js';
 import {
   describeValues,
   planUploads,
