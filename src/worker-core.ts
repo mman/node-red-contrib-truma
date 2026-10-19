@@ -218,7 +218,7 @@ export class WorkerCore {
       this.histogram.enable();
     }
     this.tickTimer = this.deps.setTimer(() => this.tick(), TICK_MS);
-    this.statsTimer = this.deps.setTimer(() => this.postStats(), STATS_INTERVAL_MS);
+    this.statsTimer = this.deps.setTimer(() => this.postStats(), this.statsInterval());
     this.deps.post({ type: 'opened', mode: this.mode });
     if (this.mode !== 'passive') this.startGuard();
     else this.postTxState();
@@ -322,7 +322,7 @@ export class WorkerCore {
     const before = this.state;
     this.state = applyEvents(this.state, events);
     if (this.options?.events) this.deps.post({ type: 'events', events });
-    if (diffState(before, this.state).length > 0) this.postState(false);
+    if (this.options?.stateEvery || diffState(before, this.state).length > 0) this.postState(false);
   }
 
   private emit(notices: SlaveNotice[]): void {
@@ -548,6 +548,7 @@ export class WorkerCore {
           checksumBad: f?.checksumBad ?? 0,
           bytesDiscarded: f?.bytesDiscarded ?? 0,
           unansweredHeaders: f?.unansweredHeaders ?? 0,
+          sawMasterPoll: this.stats.byId.has(LIN_ID.TP_MASTER_TO_SLAVE),
         },
         slave: {
           headers: s.headers,
@@ -578,7 +579,11 @@ export class WorkerCore {
       lastPollTMs: null,
       foreignInetbox: this.state.meta.inetboxPresent,
     });
-    this.statsTimer = this.deps.setTimer(() => this.postStats(), STATS_INTERVAL_MS);
+    this.statsTimer = this.deps.setTimer(() => this.postStats(), this.statsInterval());
+  }
+
+  private statsInterval(): number {
+    return this.options?.statsIntervalMs ?? STATS_INTERVAL_MS;
   }
 
   private compareShadow(id: number, real: Uint8Array): void {

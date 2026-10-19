@@ -1,28 +1,44 @@
 /**
  * The Node-RED node.
  *
- * Passive only, by design and by construction. It opens the serial port,
- * decodes what the CP Plus and the iNet box say to each other, and emits the
- * state as it changes. It cannot transmit: the transport it uses has no write
- * method (see serial.ts), which matters because a real iNet box may be on the
- * bus and two devices answering one node address would corrupt frames.
+ * A thin client of the worker that owns the serial port. The worker decodes
+ * the bus and, in active mode, answers the CP Plus as the iNet box; this file
+ * turns its messages into Node-RED messages, status and warnings, and turns
+ * commands from a flow into messages to the worker.
  *
- * Control is a later phase, and the measurements this node records are what
- * will decide where it can live. A slave has to answer within roughly 5 ms of a
- * frame header at 9600 baud, and Node-RED's event loop is shared with every
- * other flow in the instance - so the answer is probably a worker thread rather
- * than this file. The `loopDelayP99` figure reported here is the evidence.
+ * Three modes, chosen in the editor:
+ *
+ *  - passive  reads only, through a port type that cannot write. The default,
+ *             and safe with a real iNet box on the bus.
+ *  - dry-run  computes every answer the worker would give and reports it;
+ *             never writes.
+ *  - active   answers as the iNet box. Needs the confirmation checkbox, and
+ *             even then the worker transmits only after listening for another
+ *             box and hearing none, and stops the moment anything suggests one.
+ *
+ * Why a worker thread: a LIN slave must start its response within a few
+ * milliseconds of the header, and Node-RED's event loop is shared with every
+ * other flow in the instance. The worker's own loop delay is reported in its
+ * statistics and warned about when it would matter.
  */
 
 import type { Node, NodeAPI, NodeDef, NodeMessage } from 'node-red';
-import { monitorEventLoopDelay } from 'node:perf_hooks';
-import { LinBus, SILENCE_WARN_MS } from './bus.js';
+import { join } from 'node:path';
+import { SILENCE_WARN_MS } from './bus.js';
 import { LIN_BAUD_RATE } from './serial.js';
-import { CaptureStats } from './stats.js';
 import { CaptureWriter } from './capture/writer.js';
-import { renderLinEvent, renderTrumaEvent } from './render.js';
-import type { TrumaEvent } from './truma/decoder.js';
-import { applyEvents, diffState, emptyState, summarise, type TrumaState } from './truma/state.js';
+import { renderTrumaEvent } from './render.js';
+import { readPersisted, writePersisted } from './persist.js';
+import {
+  DEFAULT_TARGET_TEMP_ROOM,
+  SEED_MAX_AGE_MS,
+  type TrumaCommandInput,
+} from './truma/command.js';
+import { COMMAND_TIMEOUT_MS } from './truma/slave.js';
+import { diffState, emptyState, summarise, type TrumaState } from './truma/state.js';
+import { GUARD_LISTEN_MS } from './worker-core.js';
+import { createWorkerClient, type WorkerClientLike } from './worker-client.js';
+import type { FromWorker, WorkerMode } from './worker-protocol.js';
 
 /** Backoff between reopen attempts, as in the sibling pylontech node. */
 export const RECONNECT_MIN_MS = 5_000;
@@ -31,15 +47,23 @@ export const RECONNECT_MAX_MS = 60_000;
 /** Report the heater unavailable after this long with no status data. */
 export const CP_PLUS_TIMEOUT_MS = 120_000;
 
-/** How often the node checks for conditions defined by the absence of traffic. */
+/** How often the worker reports statistics, which drive the absence-of-traffic checks. */
 export const WATCHDOG_INTERVAL_MS = 5_000;
 
-/** Above this event-loop delay, warn that active control would be unsafe here. */
+/** Above this event-loop delay in the worker, warn that responses may be late. */
 export const LOOP_DELAY_WARN_MS = 3;
+
+/** How often the last-known state is written to disk, when something changed. */
+export const PERSIST_INTERVAL_MS = 30_000;
 
 export interface TrumaNodeDef extends NodeDef {
   port?: string;
   baud?: string | number;
+  mode?: string;
+  confirmActive?: boolean | string;
+  persist?: boolean | string;
+  defaultTargetTempRoom?: string | number;
+  commandTimeoutS?: string | number;
   emitFrames?: boolean;
   emitOnChange?: boolean;
   minIntervalMs?: string | number;
@@ -47,18 +71,30 @@ export interface TrumaNodeDef extends NodeDef {
   logFrames?: boolean;
   /**
    * Timing knobs. Not in the editor: the defaults are right for a vehicle, and
-   * these exist so that the reconnect, backoff, watchdog and silence paths can
-   * be exercised in seconds by a test rather than left to be found in a van.
+   * these exist so that the reconnect, backoff, watchdog, silence and guard
+   * paths can be exercised in seconds by a test rather than left to be found
+   * in a van.
    */
   reconnectMinMs?: string | number;
   reconnectMaxMs?: string | number;
   watchdogIntervalMs?: string | number;
   silenceWarnMs?: string | number;
+  listenMs?: string | number;
+  seedMaxAgeMs?: string | number;
+  uploadSequence?: string;
 }
 
 export interface TrumaSettings {
   port: string;
   baud: number;
+  /** The mode the editor asked for. */
+  mode: WorkerMode;
+  /** The mode actually run: active without the confirmation falls back to dry-run. */
+  effectiveMode: WorkerMode;
+  confirmActive: boolean;
+  persist: boolean;
+  defaultTargetTempRoom: number;
+  commandTimeoutMs: number;
   emitFrames: boolean;
   emitOnChange: boolean;
   /** Never emit more often than this, however chatty the bus is. */
@@ -69,6 +105,9 @@ export interface TrumaSettings {
   reconnectMaxMs: number;
   watchdogIntervalMs: number;
   silenceWarnMs: number;
+  listenMs: number;
+  seedMaxAgeMs: number;
+  uploadSequence: 'full' | 'minimal';
 }
 
 function num(value: unknown, fallback: number): number {
@@ -83,6 +122,10 @@ function bool(value: unknown, fallback: boolean): boolean {
   return fallback;
 }
 
+function mode(value: unknown): WorkerMode {
+  return value === 'dry-run' || value === 'active' ? value : 'passive';
+}
+
 /**
  * Coerce the editor's values into settings.
  *
@@ -91,9 +134,20 @@ function bool(value: unknown, fallback: boolean): boolean {
  * rate would be a confusing way to fail.
  */
 export function readSettings(def: TrumaNodeDef): TrumaSettings {
+  const asked = mode(def.mode);
+  const confirmActive = bool(def.confirmActive, false);
   return {
     port: (def.port ?? '').trim() || '/dev/serial0',
     baud: Math.max(300, num(def.baud, LIN_BAUD_RATE)),
+    mode: asked,
+    effectiveMode: asked === 'active' && !confirmActive ? 'dry-run' : asked,
+    confirmActive,
+    persist: bool(def.persist, false),
+    defaultTargetTempRoom: Math.min(
+      30,
+      Math.max(5, num(def.defaultTargetTempRoom, DEFAULT_TARGET_TEMP_ROOM)),
+    ),
+    commandTimeoutMs: Math.max(1000, num(def.commandTimeoutS, COMMAND_TIMEOUT_MS / 1000) * 1000),
     emitFrames: bool(def.emitFrames, false),
     emitOnChange: bool(def.emitOnChange, true),
     minIntervalMs: Math.max(0, num(def.minIntervalMs, 1000)),
@@ -103,7 +157,74 @@ export function readSettings(def: TrumaNodeDef): TrumaSettings {
     reconnectMaxMs: Math.max(1, num(def.reconnectMaxMs, RECONNECT_MAX_MS)),
     watchdogIntervalMs: Math.max(1, num(def.watchdogIntervalMs, WATCHDOG_INTERVAL_MS)),
     silenceWarnMs: Math.max(1, num(def.silenceWarnMs, SILENCE_WARN_MS)),
+    listenMs: Math.max(1, num(def.listenMs, GUARD_LISTEN_MS)),
+    seedMaxAgeMs: Math.max(1, num(def.seedMaxAgeMs, SEED_MAX_AGE_MS)),
+    uploadSequence: def.uploadSequence === 'minimal' ? 'minimal' : 'full',
   };
+}
+
+/**
+ * What an input message asks for. Exported and pure so the shapes are tested
+ * without a flow: an unrecognised payload must be refused, not sent to the bus.
+ */
+export type InputRequest =
+  | { kind: 'get' }
+  | { kind: 'enable-tx' }
+  | { kind: 'command'; input: TrumaCommandInput }
+  | { kind: 'invalid'; error: string };
+
+const COMMAND_KEYS = ['targetTempRoom', 'heatingMode', 'targetTempWater', 'ac'] as const;
+
+export function parseInput(payload: unknown): InputRequest {
+  if (payload === undefined || payload === null || payload === '' || payload === true) {
+    return { kind: 'get' };
+  }
+  if (typeof payload === 'string') {
+    if (payload === 'get' || payload === 'state') return { kind: 'get' };
+    if (payload === 'enable-tx') return { kind: 'enable-tx' };
+    return {
+      kind: 'invalid',
+      error: `unknown command "${payload}"; send an object such as {"heatingMode":"eco","targetTempRoom":19}`,
+    };
+  }
+  if (typeof payload !== 'object') {
+    return {
+      kind: 'invalid',
+      error: `payload must be an object or a command string, got ${typeof payload}`,
+    };
+  }
+  const obj = payload as Record<string, unknown>;
+  if (typeof obj.command === 'string') {
+    if (obj.command === 'get' || obj.command === 'state') return { kind: 'get' };
+    if (obj.command === 'enable-tx') return { kind: 'enable-tx' };
+    return { kind: 'invalid', error: `unknown command "${obj.command}"` };
+  }
+  const known = Object.keys(obj).filter((k) => (COMMAND_KEYS as readonly string[]).includes(k));
+  const unknown = Object.keys(obj).filter((k) => !(COMMAND_KEYS as readonly string[]).includes(k));
+  if (known.length === 0) {
+    return {
+      kind: 'invalid',
+      error: `nothing to set; expected one of ${COMMAND_KEYS.join(', ')}${unknown.length ? ` (got ${unknown.join(', ')})` : ''}`,
+    };
+  }
+  if (unknown.length > 0) {
+    return {
+      kind: 'invalid',
+      error: `unknown field(s) ${unknown.join(', ')}; expected only ${COMMAND_KEYS.join(', ')}`,
+    };
+  }
+  const input: TrumaCommandInput = {};
+  if ('targetTempRoom' in obj)
+    input.targetTempRoom = obj.targetTempRoom as TrumaCommandInput['targetTempRoom'];
+  if ('heatingMode' in obj) input.heatingMode = obj.heatingMode as TrumaCommandInput['heatingMode'];
+  if ('targetTempWater' in obj)
+    input.targetTempWater = obj.targetTempWater as TrumaCommandInput['targetTempWater'];
+  if ('ac' in obj) {
+    if (typeof obj.ac !== 'object' || obj.ac === null)
+      return { kind: 'invalid', error: 'ac must be an object' };
+    input.ac = obj.ac as TrumaCommandInput['ac'];
+  }
+  return { kind: 'command', input };
 }
 
 type Fill = 'red' | 'green' | 'yellow' | 'blue' | 'grey';
@@ -118,7 +239,7 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
 
     const status = (fill: Fill, shape: Shape, text: string) => node.status({ fill, shape, text });
 
-    let bus: LinBus | undefined;
+    let client: WorkerClientLike | undefined;
     let writer: CaptureWriter | undefined;
     /**
      * Set once the capture stream has failed. The file is never reopened
@@ -133,18 +254,80 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
     let lastEmitAt = 0;
     let pendingEmit = false;
     let emitTimer: ReturnType<typeof setTimeout> | undefined;
-    const stats = new CaptureStats();
+    let txEnabled = false;
+    let txNote: string | undefined;
+    let guardText: string | undefined;
+    let busQuiet = false;
+    let uploadingText: string | undefined;
+    let commandSeq = 0;
+    /** The message that asked for each command, so its lifecycle can carry it. */
+    const commandOrigins = new Map<string, NodeMessage>();
+
+    // Persistence: what we knew last time, and when.
+    const persistPath = settings.persist
+      ? join(String(RED.settings.userDir ?? '.'), 'truma-inetbox', `${node.id}.json`)
+      : undefined;
+    let persistedAt: number | null = null;
+    let liveStateSeen = false;
+    let persistDirty = false;
+    let counterStart: number | null | undefined;
+    if (persistPath) {
+      const persisted = readPersisted(persistPath);
+      if (persisted) {
+        state = persisted.state;
+        persistedAt = persisted.savedAt;
+        counterStart = persisted.commandCounter;
+        node.log(
+          `restored last-known state from ${persistPath}, saved ${new Date(persisted.savedAt).toISOString()}`,
+        );
+      }
+    }
 
     // Warn at most once each, so a persistent condition does not flood the log.
-    const warned = { noPoll: false, loopDelay: false, inetbox: false, unavailable: false };
+    const warned = {
+      noPoll: false,
+      loopDelay: false,
+      inetbox: false,
+      unavailable: false,
+      dryRunFallback: false,
+    };
 
-    const loop = monitorEventLoopDelay({ resolution: 1 });
-    loop.enable();
+    /** The state as consumers see it: the state plus what only the node knows. */
+    const outgoing = () => ({
+      ...state,
+      meta: {
+        ...state.meta,
+        mode: settings.effectiveMode,
+        txEnabled,
+        persistedAgeMs: liveStateSeen || persistedAt === null ? null : Date.now() - persistedAt,
+      },
+    });
 
     const describe = () => {
-      const summary = summarise(state);
-      const age = state.meta.lastSettingsTMs;
-      return age === null ? `${summary} · no settings yet` : summary;
+      const parts: string[] = [];
+      if (settings.effectiveMode !== 'passive') parts.push(settings.effectiveMode);
+      if (uploadingText) parts.push(uploadingText);
+      parts.push(summarise(state));
+      if (!state.meta.settingsKnown)
+        parts.push(liveStateSeen || persistedAt === null ? 'waiting for settings' : 'last known');
+      return parts.join(' · ');
+    };
+
+    const showStatus = () => {
+      if (closed) return;
+      if (txNote) {
+        status('red', 'dot', txNote);
+        return;
+      }
+      if (guardText) {
+        status('yellow', 'ring', guardText);
+        return;
+      }
+      if (busQuiet) {
+        status('yellow', 'ring', `bus quiet${uploadingText ? ` · ${uploadingText}` : ''}`);
+        return;
+      }
+      status(state.meta.settingsKnown && liveStateSeen ? 'green' : 'yellow', 'dot', describe());
     };
 
     const emitState = () => {
@@ -152,9 +335,9 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
       lastEmitAt = Date.now();
       const message: NodeMessage & Record<string, unknown> = {
         topic: 'truma/state',
-        payload: state,
+        payload: outgoing(),
       };
-      node.send([message, null]);
+      node.send([message, null, null]);
     };
 
     const scheduleEmit = () => {
@@ -168,11 +351,31 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
       emitTimer = setTimeout(() => emitState(), settings.minIntervalMs - since);
     };
 
-    const onTruma = (events: TrumaEvent[]) => {
-      const before = state;
-      state = applyEvents(state, events);
+    const persistNow = () => {
+      if (!persistPath || !persistDirty) return;
+      persistDirty = false;
+      try {
+        writePersisted(persistPath, {
+          savedAt: Date.now(),
+          state,
+          commandCounter: state.meta.commandCounter,
+        });
+      } catch (err) {
+        node.warn(
+          `could not persist state to ${persistPath}: ${err instanceof Error ? err.message : err}`,
+        );
+      }
+    };
+    const persistTimer = persistPath ? setInterval(persistNow, PERSIST_INTERVAL_MS) : undefined;
+    persistTimer?.unref?.();
 
-      if (state.meta.inetboxPresent && !warned.inetbox) {
+    const onState = (next: TrumaState) => {
+      const before = state;
+      state = next;
+      liveStateSeen = true;
+      persistDirty = true;
+
+      if (state.meta.inetboxPresent && !warned.inetbox && settings.effectiveMode === 'passive') {
         warned.inetbox = true;
         node.warn(
           'another device is answering as the iNet box on this bus. This node only listens, so' +
@@ -180,36 +383,145 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
         );
       }
 
-      if (settings.emitFrames) {
-        for (const event of events) {
-          if (event.kind === 'problem') continue;
-          node.send([null, { topic: 'truma/event', payload: event }]);
-        }
-      }
-
-      if (settings.logFrames) {
-        for (const event of events) for (const line of renderTrumaEvent(event)) node.log(line);
-      }
-
       const changed = diffState(before, state);
       if (!settings.emitOnChange || changed.length > 0) scheduleEmit();
-
-      status(
-        state.meta.settingsKnown ? 'green' : 'yellow',
-        'dot',
-        state.meta.settingsKnown ? describe() : `${describe()} · waiting for settings`,
-      );
+      showStatus();
     };
 
-    const checkLoopDelay = () => {
-      const p99 = loop.percentile(99) / 1e6;
-      if (p99 > LOOP_DELAY_WARN_MS && !warned.loopDelay) {
-        warned.loopDelay = true;
-        node.warn(
-          `event loop delay p99 is ${p99.toFixed(1)} ms. Reading the bus is unaffected, but a` +
-            ` LIN slave must answer within about 5 ms, so active control could not run in this` +
-            ` Node-RED instance without moving it off the main event loop.`,
-        );
+    const onMessage = (m: FromWorker) => {
+      if (closed) return;
+      switch (m.type) {
+        case 'state':
+          onState(m.state);
+          break;
+        case 'events':
+          for (const event of m.events) {
+            if (settings.emitFrames && event.kind !== 'problem') {
+              node.send([null, { topic: 'truma/event', payload: event }, null]);
+            }
+            if (settings.logFrames) for (const line of renderTrumaEvent(event)) node.log(line);
+          }
+          break;
+        case 'chunk':
+          writer?.write({ kind: m.kind, tMs: m.tMs, bytes: m.bytes });
+          break;
+        case 'would-tx':
+          if (settings.logFrames) {
+            node.log(
+              `would answer 0x${m.id.toString(16)} (${m.tag}) after ${m.decidedAfterMs.toFixed(2)} ms`,
+            );
+          }
+          break;
+        case 'stats': {
+          if (
+            settings.effectiveMode === 'active' &&
+            m.stats.loopDelayP99 > LOOP_DELAY_WARN_MS &&
+            !warned.loopDelay
+          ) {
+            warned.loopDelay = true;
+            node.warn(
+              `the iNet box worker's event loop delay p99 is ${m.stats.loopDelayP99.toFixed(1)} ms;` +
+                ' responses to the CP Plus may be late. Check what else is loading this machine.',
+            );
+          }
+          if (!warned.noPoll && m.stats.framer.frames > 50 && !m.stats.framer.sawMasterPoll) {
+            warned.noPoll = true;
+            node.warn(
+              'frames are arriving but no 0x3C poll has been seen. The CP Plus may be idle, or not' +
+                ' configured for an iNet box - try "PR SET" in its settings menu.',
+            );
+          }
+          break;
+        }
+        case 'guard':
+          guardText =
+            m.phase === 'listening' || m.phase === 'waiting'
+              ? `listening ${(m.listenedMs / 1000).toFixed(0)}s/${(settings.listenMs / 1000).toFixed(0)}s`
+              : undefined;
+          if (m.phase === 'failed') node.warn(`not transmitting: ${m.detail}`);
+          if (m.phase === 'passed') node.log(`collision guard passed: ${m.detail}`);
+          showStatus();
+          break;
+        case 'tx-state': {
+          const changed = txEnabled !== m.txEnabled;
+          txEnabled = m.txEnabled;
+          if (!m.txEnabled && m.reason && m.reason !== 'mode') {
+            if (m.reason !== 'guard') {
+              txNote = `TX disabled: ${m.reason}`;
+              node.error(`transmission disabled (${m.reason}): ${m.detail ?? ''}`);
+            }
+          } else {
+            txNote = undefined;
+          }
+          if (m.txEnabled) node.log('transmitting as the iNet box');
+          if (changed) scheduleEmit();
+          showStatus();
+          break;
+        }
+        case 'command-update': {
+          const origin = commandOrigins.get(m.id);
+          if (
+            ['confirmed', 'failed', 'rejected-by-panel', 'unconfirmed', 'cancelled'].includes(
+              m.phase,
+            )
+          ) {
+            commandOrigins.delete(m.id);
+          }
+          uploadingText =
+            m.phase === 'uploading' || m.phase === 'planned' || m.phase === 'awaiting-ack'
+              ? `command ${m.phase}`
+              : undefined;
+          node.send([
+            null,
+            null,
+            {
+              ...(origin ?? {}),
+              topic: 'truma/command',
+              payload: {
+                id: m.id,
+                phase: m.phase,
+                detail: m.detail,
+                counters: m.counters ?? [],
+                requested: (origin as { payload?: unknown } | undefined)?.payload,
+              },
+            },
+          ]);
+          if (m.phase === 'failed' || m.phase === 'rejected-by-panel')
+            node.warn(`command ${m.id} ${m.phase}: ${m.detail}`);
+          showStatus();
+          break;
+        }
+        case 'presence':
+          busQuiet = !m.busActive;
+          showStatus();
+          break;
+        case 'silence':
+          if (m.recovered) {
+            busQuiet = false;
+            node.warn(`LIN bus data resumed after ${(m.forMs / 1000).toFixed(1)}s of silence`);
+            showStatus();
+            return;
+          }
+          node.warn(
+            `no data from the LIN bus for ${(m.forMs / 1000).toFixed(1)}s. The CP Plus pauses while` +
+              ' idle, so short gaps are normal; a long one means wiring, baud rate, or another' +
+              ' process holding the port.',
+          );
+          status('red', 'ring', `silent for ${(m.forMs / 1000).toFixed(0)}s`);
+          break;
+        case 'log':
+          node[m.level](m.text);
+          break;
+        case 'error':
+          node.error(`iNet box worker: ${m.message}`);
+          if (m.fatal) scheduleReconnect('the worker failed');
+          break;
+        case 'closed':
+          scheduleReconnect('the serial port closed');
+          break;
+        case 'ready':
+        case 'opened':
+          break;
       }
     };
 
@@ -217,64 +529,62 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
       if (closed) return;
       status('yellow', 'ring', `connecting ${settings.port}`);
 
-      const next = new LinBus({
-        path: settings.port,
-        baudRate: settings.baud,
-        lowLatency: true,
-        silenceWarnMs: settings.silenceWarnMs,
+      const next = createWorkerClient();
+      client = next;
+      next.on('message', onMessage);
+      next.on('exit', () => {
+        if (closed || client !== next) return;
+        scheduleReconnect('the worker stopped');
       });
-      bus = next;
-
-      next.on('lin', (events) => {
-        stats.pushLin(events);
-        if (settings.logFrames) for (const event of events) node.log(renderLinEvent(event));
-      });
-      next.on('truma', onTruma);
-      next.on('chunk', (bytes, tMs) => writer?.write({ kind: 'rx', tMs, bytes }));
-      next.on('error', (err) => node.error(`serial error: ${err.message}`));
-      next.on('silence', ({ forMs, recovered }) => {
-        if (recovered) {
-          node.warn(`LIN bus data resumed after ${(forMs / 1000).toFixed(1)}s of silence`);
-          return;
-        }
-        node.warn(
-          `no data from the LIN bus for ${(forMs / 1000).toFixed(1)}s. The CP Plus pauses while` +
-            ' idle, so short gaps are normal; a long one means wiring, baud rate, or another' +
-            ' process holding the port.',
-        );
-        status('red', 'ring', `silent for ${(forMs / 1000).toFixed(0)}s`);
-      });
-      next.on('discarded', ({ bytes, runs, windowMs }) => {
-        node.warn(
-          `${bytes} byte(s) in ${runs} run(s) could not be framed in the last` +
-            ` ${(windowMs / 1000).toFixed(0)}s - a wrong baud rate looks exactly like this`,
-        );
-      });
-      next.on('close', () => {
-        if (closed) return;
-        scheduleReconnect('the serial port closed');
-      });
+      next.on('error', (err) => node.error(`iNet box worker: ${err.message}`));
 
       try {
-        await next.open();
+        await next.start();
+        await next.open({
+          port: settings.port,
+          baud: settings.baud,
+          mode: settings.effectiveMode,
+          listenMs: settings.listenMs,
+          counterStart,
+          sequence: settings.uploadSequence,
+          events: settings.emitFrames || settings.logFrames,
+          chunks: settings.captureFile !== undefined,
+          stateIntervalMs: 0,
+          stateEvery: !settings.emitOnChange,
+          statsIntervalMs: settings.watchdogIntervalMs,
+          silenceWarnMs: settings.silenceWarnMs,
+          defaultTargetTempRoom: settings.defaultTargetTempRoom,
+        });
       } catch (err) {
-        bus = undefined;
+        await next.terminate().catch(() => undefined);
+        if (client === next) client = undefined;
         node.error(`cannot open ${settings.port}: ${err instanceof Error ? err.message : err}`);
         scheduleReconnect('the port could not be opened');
         return;
       }
 
-      // A redeploy or a node close can land inside the await above. If it did,
-      // this bus is already orphaned: close it rather than wiring it up, or
-      // the port stays open and unreachable and the next deploy cannot have it.
-      if (closed || bus !== next) {
+      // A redeploy or a node close can land inside the awaits above. If it
+      // did, this client is already orphaned: close it rather than wiring it
+      // up, or the port stays held and the next deploy cannot have it.
+      if (closed || client !== next) {
         await next.close().catch(() => undefined);
         return;
       }
 
       reconnectDelay = settings.reconnectMinMs;
       startCapture();
-      status('yellow', 'ring', 'waiting for the bus');
+      showStatus();
+      if (
+        settings.mode === 'active' &&
+        settings.effectiveMode !== 'active' &&
+        !warned.dryRunFallback
+      ) {
+        warned.dryRunFallback = true;
+        node.warn(
+          'active mode was selected without confirming that the real iNet box is disconnected;' +
+            ' running in dry-run instead. Tick the confirmation in the node settings once it is.',
+        );
+      }
     };
 
     /**
@@ -282,8 +592,7 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
      *
      * Deliberately not per connection: the writer truncates on open, so
      * recreating it on every reconnect would throw away everything recorded so
-     * far and leak the previous file handle and its sampling timer. A flapping
-     * port would do that every few seconds.
+     * far and leak the previous file handle and its sampling timer.
      */
     const startCapture = () => {
       if (!settings.captureFile || writer || captureFailed) return;
@@ -292,7 +601,7 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
         fields: {
           port: settings.port,
           baud: settings.baud,
-          mode: 'passive',
+          mode: settings.effectiveMode,
           started: new Date().toISOString(),
           clock: 'hrtime-monotonic, ms since started',
           tool: 'node-red-contrib-truma',
@@ -304,8 +613,6 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
               ' and will not resume until the node is redeployed, so the file is not truncated.',
           );
           captureFailed = true;
-          // Release the failed writer's sampling timer and histogram; it will
-          // never write again, and leaving them running leaks once per failure.
           const failed = writer;
           writer = undefined;
           void failed?.close().catch(() => undefined);
@@ -316,8 +623,11 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
 
     const scheduleReconnect = (why: string) => {
       if (closed || reconnectTimer) return;
-      void bus?.close().catch(() => undefined);
-      bus = undefined;
+      const old = client;
+      client = undefined;
+      void old?.close().catch(() => undefined);
+      txEnabled = false;
+      guardText = undefined;
       status('red', 'ring', `${why} · retry in ${Math.round(reconnectDelay / 1000)}s`);
       reconnectTimer = setTimeout(() => {
         reconnectTimer = undefined;
@@ -327,56 +637,59 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
       reconnectTimer.unref?.();
     };
 
-    // A periodic check for the things that are defined by the *absence* of
-    // traffic, which no event can report.
-    const watchdog = setInterval(() => {
-      checkLoopDelay();
-      bus?.checkSilence();
-
-      const silence = bus?.silenceMs();
-      if (
-        state.meta.settingsKnown &&
-        silence !== null &&
-        silence !== undefined &&
-        silence > CP_PLUS_TIMEOUT_MS &&
-        !warned.unavailable
-      ) {
-        warned.unavailable = true;
-        node.warn('no status data from the CP Plus for two minutes; treating it as unavailable');
-      }
-
-      if (!warned.noPoll && bus?.isOpen && stats.framesTotal > 50) {
-        const sawPoll = [...stats.byId.keys()].includes(0x3c);
-        if (!sawPoll) {
-          warned.noPoll = true;
-          node.warn(
-            'frames are arriving but no 0x3C poll has been seen. The CP Plus may be idle, or not' +
-              ' configured for an iNet box - try "PR SET" in its settings menu.',
-          );
+    node.on('input', (msg, send, done) => {
+      const request = parseInput(msg.payload);
+      switch (request.kind) {
+        case 'get':
+          send([{ ...msg, topic: 'truma/state', payload: outgoing() }, null, null]);
+          done();
+          return;
+        case 'invalid':
+          done(new Error(request.error));
+          return;
+        case 'enable-tx':
+          if (!client) {
+            done(new Error('the worker is not running'));
+            return;
+          }
+          client.send({ type: 'enable-tx' });
+          done();
+          return;
+        case 'command': {
+          if (settings.effectiveMode !== 'active') {
+            done(
+              new Error(
+                `this node is in ${settings.effectiveMode} mode and cannot change settings; set the mode to active`,
+              ),
+            );
+            return;
+          }
+          if (!client) {
+            done(new Error('the worker is not running'));
+            return;
+          }
+          commandSeq += 1;
+          const id = `${(msg as { _msgid?: string })._msgid ?? 'cmd'}-${commandSeq}`;
+          commandOrigins.set(id, msg);
+          client.send({ type: 'command', id, input: request.input });
+          done();
+          return;
         }
       }
-    }, settings.watchdogIntervalMs);
-    watchdog.unref?.();
-
-    // Any input is a request for the current state; this node has nothing to
-    // send to the bus, so there is nothing else an input could mean.
-    node.on('input', (msg, send, done) => {
-      send([{ ...msg, topic: 'truma/state', payload: state }, null]);
-      done();
     });
 
     node.on('close', async (done: () => void) => {
       closed = true;
-      clearInterval(watchdog);
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (emitTimer) clearTimeout(emitTimer);
-      loop.disable();
+      if (persistTimer) clearInterval(persistTimer);
       node.status({});
       try {
-        await bus?.close();
+        await client?.close();
         await writer?.close();
+        persistNow();
       } finally {
-        bus = undefined;
+        client = undefined;
         writer = undefined;
         done();
       }

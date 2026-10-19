@@ -13,12 +13,27 @@
 import { EventEmitter } from 'node:events';
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
+import { WorkerCore } from './worker-core.js';
 import {
   assertProtocolVersion,
   type FromWorker,
   type ToWorker,
   type WorkerOpenOptions,
 } from './worker-protocol.js';
+
+/** What the node needs from a worker, whether it runs on a thread or in-process. */
+export interface WorkerClientLike {
+  readonly running: boolean;
+  start(): Promise<void>;
+  open(options: WorkerOpenOptions): Promise<void>;
+  send(message: ToWorker): void;
+  close(): Promise<void>;
+  terminate(): Promise<void>;
+  on(event: 'message', listener: (message: FromWorker) => void): this;
+  on(event: 'exit', listener: (code: number) => void): this;
+  on(event: 'error', listener: (err: Error) => void): this;
+  off(event: 'message', listener: (message: FromWorker) => void): this;
+}
 
 /** How long a worker gets to say 'closed' before it is terminated regardless. */
 export const CLOSE_TIMEOUT_MS = 2_000;
@@ -195,4 +210,63 @@ export declare interface WorkerClient {
     listener: (...args: WorkerClientEvents[K]) => void,
   ): this;
   emit<K extends keyof WorkerClientEvents>(event: K, ...args: WorkerClientEvents[K]): boolean;
+}
+
+/**
+ * The same core, run on the calling thread. For tests, which drive it with
+ * fake ports and need no second thread, and for the CLI. Not for the node in
+ * production: a flow that blocks the event loop would delay the answer to a
+ * header, which is the whole reason the thread exists.
+ */
+export class LocalWorkerClient extends EventEmitter implements WorkerClientLike {
+  private core?: WorkerCore;
+
+  get running(): boolean {
+    return this.core !== undefined;
+  }
+
+  async start(): Promise<void> {
+    if (this.core) throw new Error('worker already started');
+    this.core = new WorkerCore({ post: (m) => this.emit('message', m) });
+  }
+
+  async open(options: WorkerOpenOptions): Promise<void> {
+    if (!this.core) throw new Error('worker is not running');
+    await this.core.open(options);
+  }
+
+  send(message: ToWorker): void {
+    const core = this.core;
+    if (!core) throw new Error('worker is not running');
+    core.handle(message).catch((err: unknown) => {
+      this.emit('message', {
+        type: 'error',
+        message: err instanceof Error ? err.message : String(err),
+        fatal: message.type === 'open',
+      } satisfies FromWorker);
+    });
+  }
+
+  async close(): Promise<void> {
+    const core = this.core;
+    if (!core) return;
+    this.core = undefined;
+    await core.close('closed by the node');
+    this.emit('exit', 0);
+  }
+
+  terminate(): Promise<void> {
+    return this.close();
+  }
+}
+
+let clientFactory: (() => WorkerClientLike) | undefined;
+
+/** Test seam: replace how the node obtains its worker. */
+export function setWorkerClientFactory(factory: (() => WorkerClientLike) | undefined): void {
+  clientFactory = factory;
+}
+
+export function createWorkerClient(): WorkerClientLike {
+  return clientFactory ? clientFactory() : new WorkerClient();
 }

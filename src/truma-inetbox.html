@@ -6,6 +6,11 @@
       name: { value: '' },
       port: { value: '/dev/serial0', required: true },
       baud: { value: 9600, validate: RED.validators.number() },
+      mode: { value: 'passive' },
+      confirmActive: { value: false },
+      persist: { value: false },
+      defaultTargetTempRoom: { value: 18, validate: RED.validators.number() },
+      commandTimeoutS: { value: 120, validate: RED.validators.number() },
       emitOnChange: { value: true },
       minIntervalMs: { value: 1000, validate: RED.validators.number() },
       emitFrames: { value: false },
@@ -13,12 +18,22 @@
       captureFile: { value: '' },
     },
     inputs: 1,
-    outputs: 2,
-    outputLabels: ['state', 'events'],
+    outputs: 3,
+    outputLabels: ['state', 'events', 'commands'],
     icon: 'serial.png',
     paletteLabel: 'truma',
     label: function () {
-      return this.name || 'truma ' + (this.port || '/dev/serial0');
+      const mode = this.mode && this.mode !== 'passive' ? ' (' + this.mode + ')' : '';
+      return this.name || 'truma ' + (this.port || '/dev/serial0') + mode;
+    },
+    oneditprepare: function () {
+      const sync = () => {
+        const active = $('#node-input-mode').val() === 'active';
+        $('#truma-confirm-row').toggle(active);
+        $('#truma-active-rows').toggle(active);
+      };
+      $('#node-input-mode').on('change', sync);
+      sync();
     },
   });
 </script>
@@ -41,6 +56,62 @@
     <span style="margin-left: 8px; color: #888"
       >9600 for a Truma LIN bus; do not change without reason</span
     >
+  </div>
+
+  <hr />
+
+  <div class="form-row">
+    <label for="node-input-mode"><i class="fa fa-exchange"></i> Mode</label>
+    <select id="node-input-mode" style="width: 160px">
+      <option value="passive">passive (read only)</option>
+      <option value="dry-run">dry-run (show what it would send)</option>
+      <option value="active">active (be the iNet box)</option>
+    </select>
+  </div>
+  <div class="form-row" id="truma-confirm-row">
+    <label for="node-input-confirmActive" style="width: auto"
+      ><i class="fa fa-exclamation-triangle"></i> The real iNet box is disconnected and the
+      transceiver's TX pin is wired</label
+    >
+    <input
+      type="checkbox"
+      id="node-input-confirmActive"
+      style="display: inline-block; width: auto; vertical-align: top; margin-left: 8px"
+    />
+    <div style="color: #888; margin-top: 4px">
+      Without this, active mode runs as dry-run. Two devices answering as the iNet box would corrupt
+      frames on a bus that controls a gas appliance.
+    </div>
+  </div>
+  <div id="truma-active-rows">
+    <div class="form-row">
+      <label for="node-input-defaultTargetTempRoom"
+        ><i class="fa fa-thermometer-half"></i> Default target</label
+      >
+      <input type="text" id="node-input-defaultTargetTempRoom" style="width: 60px" />
+      <span style="margin-left: 8px; color: #888"
+        >°C; used when a heating mode is set without a target</span
+      >
+    </div>
+    <div class="form-row">
+      <label for="node-input-commandTimeoutS"
+        ><i class="fa fa-hourglass-half"></i> Command timeout</label
+      >
+      <input type="text" id="node-input-commandTimeoutS" style="width: 60px" />
+      <span style="margin-left: 8px; color: #888"
+        >seconds to wait for the CP Plus to ask for an upload</span
+      >
+    </div>
+  </div>
+  <div class="form-row">
+    <label for="node-input-persist" style="width: auto"
+      ><i class="fa fa-database"></i> Remember the last known state across restarts</label
+    >
+    <input
+      type="checkbox"
+      id="node-input-persist"
+      style="display: inline-block; width: auto; vertical-align: top; margin-left: 8px"
+    />
   </div>
 
   <hr />
@@ -91,29 +162,59 @@
     <label for="node-input-captureFile"><i class="fa fa-save"></i> Capture to</label>
     <input type="text" id="node-input-captureFile" placeholder="(off)" />
     <span style="margin-left: 8px; color: #888"
-      >path to a .lin file; records raw traffic for use as a test fixture</span
+      >path to a .lin file; records raw traffic, both directions, for use as a test fixture</span
     >
   </div>
 </script>
 
 <script type="text/html" data-help-name="truma-inetbox">
   <p>
-    Listens to the LIN bus between a Truma CP Plus panel and an iNet box, and reports the heater's
-    settings and status.
+    Reads the LIN bus between a Truma CP Plus panel and its iNet box, reports the heater's settings
+    and status, and - in active mode, with the real iNet box removed - takes the box's place so a
+    flow can change those settings.
   </p>
 
-  <p>
-    <b>This node only ever reads the bus.</b> It has no way to transmit. That matters: if a real
-    iNet box is connected, a second device answering its node address would corrupt frames on a bus
-    that controls a gas appliance. Leave the transceiver's TX pin unconnected as well.
-  </p>
+  <h3>Modes</h3>
+  <dl class="message-properties">
+    <dt>passive</dt>
+    <dd>
+      Reads only, through a port type that has no way to write. Safe with a real iNet box on the
+      bus. The default.
+    </dd>
+    <dt>dry-run</dt>
+    <dd>
+      Decides every answer it would give as the iNet box and reports it, but never writes. For
+      checking a wiring change or this node's timing before going live.
+    </dd>
+    <dt>active</dt>
+    <dd>
+      Answers the CP Plus as the iNet box, and accepts commands. Needs the confirmation checkbox;
+      without it the node runs as dry-run. Even confirmed, it transmits only after listening for
+      another iNet box for twenty seconds and hearing none, and it stops transmitting the moment
+      anything answers one of its frames, an echo differs from what it sent, or echoes stop coming.
+      <b>The real iNet box cannot stay connected</b>: two devices answering node address 3 corrupt
+      each other's frames on a bus that controls a gas appliance.
+    </dd>
+  </dl>
 
   <h3>Inputs</h3>
   <dl class="message-properties">
-    <dt class="optional">payload <span class="property-type">any</span></dt>
+    <dt class="optional">payload <span class="property-type">object | string</span></dt>
     <dd>
-      Ignored. Sending any message makes the node emit the current state immediately, which is
-      useful for polling it from a flow rather than waiting for a change.
+      Empty, <code>"get"</code> or <code>{"command":"get"}</code> makes the node emit the current
+      state immediately. In active mode, an object changes settings:
+      <pre>
+{ "targetTempRoom": 19, "heatingMode": "eco", "targetTempWater": 40 }
+{ "ac": { "mode": "cool", "fanSpeed": "low", "targetTemp": 22 } }</pre>
+      <code>heatingMode</code> is off, eco, high or boost; <code>targetTempWater</code> is 0, 40, 60
+      or 200 (or off, eco, hot, boost); <code>ac.mode</code> is off, vent, cool, hot or auto and
+      <code>ac.fanSpeed</code> low, mid, high or night. Omitted fields keep their current value. A
+      room target below 5 °C or null switches the heating off; a mode without a target uses the
+      default. The request is validated and refused with an error if anything is wrong; nothing
+      reaches the bus until it is merged into the settings the CP Plus itself last pushed, so a
+      command sent before any settings have been seen is refused too.
+      <code>{"command":"enable-tx"}</code> re-runs the collision guard after transmission was
+      disabled.
     </dd>
   </dl>
 
@@ -126,30 +227,12 @@
         <dd><code>truma/state</code></dd>
         <dt>payload <span class="property-type">object</span></dt>
         <dd>
-          Four sections:
-          <ul>
-            <li>
-              <code>settings</code> &mdash; what the heater is set to, from the status buffers.
-              Authoritative, and the only part that can eventually be written.
-            </li>
-            <li>
-              <code>ac</code> &mdash; air conditioning: <code>mode</code> (off, vent, cool),
-              <code>fanSpeed</code> (off, low, mid, high, night), <code>targetTemp</code>, and a
-              second <code>ambientTemp</code> the unit reports.
-            </li>
-            <li>
-              <code>display</code> &mdash; what the panel is showing, from the broadcast frames.
-              Arrives without any handshake, but cannot be written.
-            </li>
-            <li>
-              <code>unknown</code> and <code>meta</code> &mdash; bytes not yet decoded, passed
-              through rather than dropped, and what has been seen on the bus.
-            </li>
-          </ul>
-          Values are <code>null</code> until the bus has said what they are, so "off" and "not yet
-          known" stay distinguishable. Enumerated values carry both the raw <code>code</code> and a
-          <code>label</code>, plus <code>known: false</code> when nobody has documented that code
-          &mdash; so a heater reporting something new says so rather than guessing.
+          <code>settings</code> (authoritative, from the status buffers), <code>ac</code>,
+          <code>display</code> (what the panel shows), <code>unknown</code> and <code>meta</code>.
+          <code>meta</code> also carries <code>mode</code>, <code>txEnabled</code> and
+          <code>persistedAgeMs</code> - non-null while the values shown are the last known from
+          before a restart and no live data has arrived yet. Values are <code>null</code> until the
+          bus has said what they are, so "off" and "not yet known" stay distinguishable.
         </dd>
       </dl>
     </li>
@@ -162,40 +245,68 @@
         <dd>One decoded event: a display frame, a status buffer, a service message, or a flag.</dd>
       </dl>
     </li>
+    <li>
+      Commands
+      <dl class="message-properties">
+        <dt>topic <span class="property-type">string</span></dt>
+        <dd><code>truma/command</code></dd>
+        <dt>payload <span class="property-type">object</span></dt>
+        <dd>
+          The life of a command: <code>id</code>, <code>phase</code>, <code>detail</code>,
+          <code>counters</code> and the original <code>requested</code> payload. Phases run planned
+          → uploading → awaiting-ack → acked → <b>confirmed</b> when the CP Plus reports the values
+          that were sent; or <code>rejected-by-panel</code>, <code>unconfirmed</code>,
+          <code>stalled</code>, <code>failed</code> or <code>cancelled</code>. The message carries
+          the properties of the input message that asked, so a flow can correlate them.
+        </dd>
+      </dl>
+    </li>
   </ol>
 
   <h3>Status</h3>
   <dl class="message-properties">
     <dt>yellow ring</dt>
-    <dd>Opening the port, or open but nothing decoded yet.</dd>
+    <dd>Opening the port; listening for another iNet box; or the bus has gone quiet.</dd>
     <dt>yellow dot</dt>
-    <dd>Display frames are arriving but no settings buffer has been seen yet.</dd>
+    <dd>
+      Data is arriving but no settings buffer has been seen yet, or the values are the last known.
+    </dd>
     <dt>green dot</dt>
-    <dd>Settings known; the text summarises temperature, target and mode.</dd>
+    <dd>
+      Settings known; the text summarises temperature, target and mode, and the mode if not passive.
+    </dd>
     <dt>red ring</dt>
     <dd>The port failed or the bus went silent. The node retries with a growing backoff.</dd>
+    <dt>red dot</dt>
+    <dd>
+      Transmission was disabled by the guard; the text says why. Redeploy or send enable-tx once the
+      bus is clear.
+    </dd>
   </dl>
 
   <h3>Details</h3>
   <p>
-    The settings a Truma heater actually holds are exchanged over the LIN transport layer, and only
-    when something is acting as the iNet box. With nothing answering, this node will show the
-    display frames and report that no settings have been seen - that is expected, not a fault.
+    The settings a Truma heater holds are exchanged over the LIN transport layer with whatever is
+    acting as the iNet box, and pushed by the CP Plus about once a minute at rest. A node that has
+    just started therefore waits up to a minute for authoritative settings; ticking
+    <b>Remember the last known state</b> fills that gap from the previous run, marked with its age.
   </p>
   <p>
-    Air conditioning is reported separately, under <code>ac</code>, because it is a different
-    appliance on the same bus carried by its own frames. It is also less completely understood: the
-    mode, fan speed and setpoint are decoded, the remaining bytes are not.
+    A command is written as the real iNet box writes it: merged into the settings the CP Plus last
+    pushed and uploaded as the same sequence of buffers, with the same counters, which the CP Plus
+    acknowledges one by one before reporting the new values back. "Confirmed" means exactly that
+    report. The bus's own timing runs on a worker thread of its own, so a slow flow elsewhere in
+    this Node-RED cannot delay an answer to the CP Plus.
   </p>
   <p>
-    Setting <b>Capture to</b> records the raw byte stream to a <code>.lin</code> file. Those files
-    are the test fixtures this package is built from; if your heater reports something this node
-    decodes wrongly, a short capture plus a note of what the panel displayed is the most useful
-    thing you can attach to an issue.
+    <b>Capture to</b> records the raw byte stream - received and, in active mode, transmitted - to a
+    <code>.lin</code> file. Those files are the test fixtures this package is built from; if your
+    heater does something this node gets wrong, a short capture plus a note of what the panel
+    displayed is the most useful thing you can attach to an issue.
   </p>
   <p>
     The command-line tool <code>truma-lin</code> ships with this package and uses exactly the same
-    decoding. <code>truma-lin probe</code> is the quickest way to tell whether the wiring and baud
-    rate are right.
+    code. <code>truma-lin probe</code> checks wiring and baud rate; <code>truma-lin emulate</code>
+    runs the iNet box emulation outside Node-RED for the hardware checks the README describes.
   </p>
 </script>

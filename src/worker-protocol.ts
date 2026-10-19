@@ -41,6 +41,10 @@ export interface WorkerOpenOptions {
   chunks?: boolean;
   /** Report state no more often than this. */
   stateIntervalMs?: number;
+  /** Report state after every decoded batch, not only when something changed. */
+  stateEvery?: boolean;
+  /** Report statistics this often. */
+  statsIntervalMs?: number;
   /** Artificial delay before each response, for the latency experiment only. */
   responseDelayMs?: number;
   /** Answer only these frame ids, e.g. [0x18] for the first hardware step. */
@@ -69,6 +73,8 @@ export interface WorkerStats {
     checksumBad: number;
     bytesDiscarded: number;
     unansweredHeaders: number;
+    /** Whether a 0x3C frame has been seen: the master is polling for a box. */
+    sawMasterPoll: boolean;
   };
   slave: {
     headers: number;

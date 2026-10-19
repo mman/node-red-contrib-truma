@@ -1,10 +1,21 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import helper from 'node-red-node-test-helper';
-import { registerTrumaInetbox, readSettings } from '../src/index.js';
+import { parseInput, registerTrumaInetbox, readSettings } from '../src/index.js';
 import { setPortFactory } from '../src/serial.js';
 import { LIN_BAUD_RATE } from '../src/serial.js';
-import { fakePortFactory, type FakePort, type FakePortOptions } from './fake-port.js';
-import { displayFrames, sessionBytes } from './session.js';
+import { setWritablePortFactory } from '../src/serial-tx.js';
+import { LocalWorkerClient, setWorkerClientFactory } from '../src/worker-client.js';
+import { tempToCode } from '../src/truma/conversions.js';
+import {
+  fakePortFactory,
+  fakeWritablePortFactory,
+  type FakePort,
+  type FakePortOptions,
+  type FakeWritablePort,
+} from './fake-port.js';
+import { ScriptedMaster } from './scripted-master.js';
+import { displayFrames, sessionBytes, wireHeader } from './session.js';
+import { LIN_ID } from '../src/lin/pid.js';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -26,11 +37,12 @@ function flow(overrides: Record<string, unknown> = {}) {
       port: '/dev/fake',
       baud: 9600,
       minIntervalMs: 0,
-      wires: [['state'], ['events']],
+      wires: [['state'], ['events'], ['commands']],
       ...overrides,
     },
     { id: 'state', type: 'helper' },
     { id: 'events', type: 'helper' },
+    { id: 'commands', type: 'helper' },
   ];
 }
 
@@ -67,17 +79,21 @@ function received(node: ReturnType<typeof helper.getNode>): Record<string, unkno
   return messages;
 }
 
+/** The worker runs in-process under the tests; the thread itself is covered by worker.test.ts. */
 beforeAll(async () => {
+  setWorkerClientFactory(() => new LocalWorkerClient());
   await helper.startServer();
 });
 
 afterAll(async () => {
+  setWorkerClientFactory(undefined);
   await helper.stopServer();
 });
 
 afterEach(async () => {
   await helper.unload();
   setPortFactory(undefined);
+  setWritablePortFactory(undefined);
   ports = [];
 });
 
@@ -419,3 +435,190 @@ describe('truma-inetbox lifecycle', () => {
     await waitFor(() => statuses.find((s) => s.fill === 'red' && s.text?.includes('silent for')));
   });
 });
+
+describe('parseInput', () => {
+  it('treats an empty or "get" payload as a state request', () => {
+    for (const p of [undefined, null, '', true, 'get', 'state', { command: 'get' }]) {
+      expect(parseInput(p)).toEqual({ kind: 'get' });
+    }
+  });
+
+  it('recognises the command forms', () => {
+    expect(parseInput('enable-tx')).toEqual({ kind: 'enable-tx' });
+    expect(parseInput({ command: 'enable-tx' })).toEqual({ kind: 'enable-tx' });
+    expect(parseInput({ heatingMode: 'eco', targetTempRoom: 19 })).toEqual({
+      kind: 'command',
+      input: { heatingMode: 'eco', targetTempRoom: 19 },
+    });
+    expect(parseInput({ ac: { mode: 'vent' } })).toEqual({
+      kind: 'command',
+      input: { ac: { mode: 'vent' } },
+    });
+  });
+
+  it('refuses anything it does not understand, with a reason', () => {
+    expect(parseInput('warmer')).toMatchObject({ kind: 'invalid' });
+    expect(parseInput(42)).toMatchObject({ kind: 'invalid' });
+    expect(parseInput({ command: 'reboot' })).toMatchObject({ kind: 'invalid' });
+    expect(parseInput({ temperature: 19 })).toMatchObject({
+      kind: 'invalid',
+      error: expect.stringContaining('temperature'),
+    });
+    expect(parseInput({ heatingMode: 'eco', extra: 1 })).toMatchObject({
+      kind: 'invalid',
+      error: expect.stringContaining('extra'),
+    });
+    expect(parseInput({ ac: 'cool' })).toMatchObject({
+      kind: 'invalid',
+      error: expect.stringContaining('ac must'),
+    });
+  });
+});
+
+describe('readSettings modes', () => {
+  it('defaults to passive and falls back to dry-run for an unconfirmed active', () => {
+    const base = { id: 'x', type: 'truma-inetbox', z: '', name: '' };
+    expect(readSettings(base)).toMatchObject({ mode: 'passive', effectiveMode: 'passive' });
+    expect(readSettings({ ...base, mode: 'active' })).toMatchObject({
+      mode: 'active',
+      effectiveMode: 'dry-run',
+    });
+    expect(readSettings({ ...base, mode: 'active', confirmActive: true })).toMatchObject({
+      effectiveMode: 'active',
+    });
+    expect(readSettings({ ...base, mode: 'active', confirmActive: 'true' })).toMatchObject({
+      effectiveMode: 'active',
+    });
+    expect(readSettings({ ...base, mode: 'dry-run' })).toMatchObject({ effectiveMode: 'dry-run' });
+    expect(readSettings({ ...base, mode: 'loud' })).toMatchObject({ effectiveMode: 'passive' });
+  });
+});
+
+describe('truma-inetbox node in dry-run and active modes', () => {
+  function useWritable(fake: FakePortOptions) {
+    const made = fakeWritablePortFactory(fake);
+    setWritablePortFactory(made.factory);
+    return made.ports;
+  }
+  const fast = {
+    reconnectMinMs: 30,
+    reconnectMaxMs: 60,
+    watchdogIntervalMs: 100,
+    listenMs: 200,
+    minIntervalMs: 0,
+  };
+  const repeat = (bytes: number[], n: number) => Array.from({ length: n }, () => bytes).flat();
+
+  it('refuses a command in passive mode with an error on the input', async () => {
+    usePorts({ bytes: displayFrames(), chunking: 8, intervalMs: 1 });
+    await helper.load(registerTrumaInetbox, flow(fast));
+    const n1 = helper.getNode('n1');
+    const errors: string[] = [];
+    n1.on('call:error', ((call: { args: unknown[] }) =>
+      errors.push(String(call.args[0]))) as never);
+    n1.receive({ payload: { heatingMode: 'eco' } });
+    await waitFor(() => errors.find((e) => e.includes('passive mode')));
+  });
+
+  it('runs an unconfirmed active node as dry-run, and says so', async () => {
+    // Unanswered data-pending polls between the display frames: the bus is
+    // empty of iNet boxes, so the guard passes and the status shows the mode.
+    const rw = useWritable({
+      bytes: repeat([...displayFrames(), ...wireHeader(LIN_ID.DATA_PENDING)], 5),
+      chunking: 8,
+      intervalMs: 1,
+    });
+    await helper.load(registerTrumaInetbox, flow({ ...fast, mode: 'active' }));
+    const statuses = trackStatus(helper.getNode('n1'));
+    await waitFor(() => (rw[0]?.isOpen ? true : undefined));
+    // The status names the mode actually running, and nothing is ever written.
+    await waitFor(() => statuses.find((s) => s.text?.includes('dry-run')));
+    await waitFor(() => (rw[0]!.pending === 0 ? true : undefined));
+    expect(rw[0]!.written).toEqual([]);
+  });
+
+  it('as the iNet box, carries a command from a flow through to confirmation', async () => {
+    const rw = useWritable({ bytes: [] });
+    await helper.load(registerTrumaInetbox, flow({ ...fast, mode: 'active', confirmActive: true }));
+    const n1 = helper.getNode('n1');
+    const commands = received(helper.getNode('commands'));
+    const statuses = trackStatus(n1);
+    await waitFor(() => (rw[0]?.isOpen ? true : undefined));
+    const port = rw[0] as FakeWritablePort;
+    const master = new ScriptedMaster(port);
+
+    // The guard listens: polls go unanswered, nothing else answers.
+    await waitFor(() => statuses.find((s) => s.text?.includes('listening')));
+    for (let i = 0; i < 4; i++) {
+      await master.poll18();
+      await master.display();
+    }
+    await new Promise((r) => setTimeout(r, 600));
+    expect(toHexBytes((await master.poll18())!)).toBe('fe ff ff ff ff ff ff ff 28');
+
+    // The CP Plus pushes its settings; now a command can be merged into them.
+    expect(toHexBytes((await master.pushSettings())!)).toBe('03 01 fb ff ff ff ff ff 00');
+    n1.receive({
+      payload: { targetTempRoom: 19, heatingMode: 'eco', targetTempWater: 40 },
+      tag: 'from-flow',
+    });
+    await waitFor(() => commands.find((m) => (m.payload as { phase: string }).phase === 'planned'));
+    expect(commands[0]).toMatchObject({ topic: 'truma/command', tag: 'from-flow' });
+    expect((commands[0]!.payload as { requested: unknown }).requested).toEqual({
+      targetTempRoom: 19,
+      heatingMode: 'eco',
+      targetTempWater: 40,
+    });
+
+    expect(toHexBytes((await master.poll18())!)).toBe('ff ff ff ff ff ff ff ff 27');
+    for (let k = 0; k < 4; k++) {
+      const frames = await master.requestUpload();
+      expect(frames, `buffer ${k}`).toHaveLength(7);
+    }
+    for (let c = 1; c <= 4; c++) await master.acknowledge(c);
+    await master.pushSettings({
+      target_temp_room: tempToCode(19),
+      heating_mode: 1,
+      target_temp_water: tempToCode(40),
+    });
+    await waitFor(() =>
+      commands.find((m) => (m.payload as { phase: string }).phase === 'confirmed'),
+    );
+    const phases = commands.map((m) => (m.payload as { phase: string }).phase);
+    expect(phases).toContain('uploading');
+    expect(phases).toContain('acked');
+    expect(phases.at(-1)).toBe('confirmed');
+    expect(statuses.some((s) => s.text?.includes('active'))).toBe(true);
+  }, 15_000);
+
+  it('remembers the last known state across a redeploy when asked to', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'truma-persist-'));
+    usePorts({ bytes: sessionBytes(), chunking: 8, intervalMs: 1 });
+    helper.settings({ userDir: dir });
+    await helper.load(registerTrumaInetbox, flow({ ...fast, persist: true }));
+    let messages = received(helper.getNode('state'));
+    await waitFor(() =>
+      messages.find((m) => (m.payload as { meta: { settingsKnown: boolean } }).meta.settingsKnown),
+    );
+    await helper.unload();
+    const file = join(dir, 'truma-inetbox', 'n1.json');
+    expect(existsSync(file)).toBe(true);
+
+    // A fresh deploy on a silent port: the first state it reports is the remembered one, with its age.
+    usePorts({ bytes: [] });
+    await helper.load(registerTrumaInetbox, flow({ ...fast, persist: true }));
+    messages = received(helper.getNode('state'));
+    helper.getNode('n1').receive({ payload: 'get' });
+    const msg = await waitFor(() => messages[0]);
+    const payload = msg.payload as {
+      settings: { targetTempRoom: number };
+      meta: { persistedAgeMs: number | null };
+    };
+    expect(payload.settings.targetTempRoom).toBe(21.5);
+    expect(payload.meta.persistedAgeMs).toBeGreaterThanOrEqual(0);
+  });
+});
+
+function toHexBytes(bytes: Uint8Array): string {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join(' ');
+}
