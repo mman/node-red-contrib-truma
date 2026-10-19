@@ -505,3 +505,113 @@ describe('LinFramer', () => {
     expect(framer.stats.bytesIn).toBe(stream.length);
   });
 });
+
+describe('onHeader', () => {
+  /** Feed a stream and collect what the hook reported, alongside the events. */
+  function hooked(bytes: number[], chunkSize?: number) {
+    const framer = new LinFramer();
+    const headers: { id: number; pidByte: number; tMs: number }[] = [];
+    framer.onHeader = (h) => headers.push(h);
+    const all = Uint8Array.from(bytes);
+    const parts = chunkSize ? chunks(all, chunkSize) : [all];
+    const events: LinEvent[] = [];
+    parts.forEach((part, i) => events.push(...framer.push(part, i)));
+    return { framer, headers, events };
+  }
+
+  const stream = [
+    ...frame(LIN_ID.DISPLAY_0, DISPLAY_DATA),
+    ...header(LIN_ID.TP_SLAVE_TO_MASTER),
+    ...frame(LIN_ID.TP_MASTER_TO_SLAVE, TP_DATA),
+    ...header(LIN_ID.DATA_PENDING),
+    ...frame(LIN_ID.DISPLAY_2, DISPLAY_DATA),
+  ];
+  const expectedIds = [
+    LIN_ID.DISPLAY_0,
+    LIN_ID.TP_SLAVE_TO_MASTER,
+    LIN_ID.TP_MASTER_TO_SLAVE,
+    LIN_ID.DATA_PENDING,
+    LIN_ID.DISPLAY_2,
+  ];
+
+  it('reports every header once, answered or not, in order', () => {
+    const { headers } = hooked(stream);
+    expect(headers.map((h) => h.id)).toEqual(expectedIds);
+    expect(headers.map((h) => h.pidByte)).toEqual(expectedIds.map((id) => rawPid(id)));
+  });
+
+  it('reports a header the moment its PID arrives, before any data', () => {
+    // The whole point: a slave has to answer before the data field exists.
+    const framer = new LinFramer();
+    const seen: number[] = [];
+    framer.onHeader = (h) => seen.push(h.id);
+    framer.push(hex('00 55'), 0);
+    expect(seen).toEqual([]);
+    framer.push(Uint8Array.from([rawPid(LIN_ID.DATA_PENDING)]), 1);
+    expect(seen).toEqual([LIN_ID.DATA_PENDING]);
+    // The header is still waiting for its data; pushing more of the frame
+    // must not report it again.
+    framer.push(hex('fe ff ff'), 2);
+    framer.push(hex('ff ff ff ff ff'), 3);
+    expect(seen).toEqual([LIN_ID.DATA_PENDING]);
+  });
+
+  it('stamps the header with the PID byte’s arrival time', () => {
+    const framer = new LinFramer();
+    const times: number[] = [];
+    framer.onHeader = (h) => times.push(h.tMs);
+    framer.push(hex('00 55'), 100);
+    framer.push(Uint8Array.from([rawPid(LIN_ID.DISPLAY_0)]), 200);
+    expect(times).toEqual([200]);
+  });
+
+  it('does not report a coincidental 0x55 whose PID fails parity', () => {
+    const noisy = [0x55, 0x01, ...frame(LIN_ID.DISPLAY_0, DISPLAY_DATA)];
+    const { headers } = hooked(noisy);
+    expect(headers.map((h) => h.id)).toEqual([LIN_ID.DISPLAY_0]);
+  });
+
+  it('reports the same headers however the bytes are chunked', () => {
+    const reference = hooked(stream).headers.map((h) => [h.id, h.pidByte]);
+    for (let size = 1; size <= stream.length + 2; size += 1) {
+      expect(
+        hooked(stream, size).headers.map((h) => [h.id, h.pidByte]),
+        `size ${size}`,
+      ).toEqual(reference);
+    }
+    const all = Uint8Array.from(stream);
+    for (let seed = 1; seed <= 200; seed += 1) {
+      const framer = new LinFramer();
+      const ids: number[] = [];
+      framer.onHeader = (h) => ids.push(h.id);
+      randomChunks(all, seed).forEach((part, i) => framer.push(part, i));
+      expect(ids, `seed ${seed}`).toEqual(expectedIds);
+    }
+  });
+
+  it('does not change what push() returns', () => {
+    const plain = feed(stream);
+    const { events } = hooked(stream);
+    expect(withoutTiming(events)).toEqual(withoutTiming(plain));
+  });
+
+  it('reports a header that flushIdle() later settles as unanswered, once', () => {
+    const framer = new LinFramer();
+    const ids: number[] = [];
+    framer.onHeader = (h) => ids.push(h.id);
+    framer.push(Uint8Array.from(header(LIN_ID.TP_SLAVE_TO_MASTER)), 0);
+    const settled = framer.flushIdle(200);
+    expect(settled.map((e) => e.kind)).toEqual(['unanswered-header']);
+    expect(ids).toEqual([LIN_ID.TP_SLAVE_TO_MASTER]);
+  });
+
+  it('still reports a new header after reset()', () => {
+    const framer = new LinFramer();
+    const ids: number[] = [];
+    framer.onHeader = (h) => ids.push(h.id);
+    framer.push(Uint8Array.from(header(LIN_ID.DISPLAY_0)), 0);
+    framer.reset();
+    framer.push(Uint8Array.from(header(LIN_ID.DISPLAY_1)), 1);
+    expect(ids).toEqual([LIN_ID.DISPLAY_0, LIN_ID.DISPLAY_1]);
+  });
+});

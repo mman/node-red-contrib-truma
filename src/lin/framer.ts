@@ -149,6 +149,18 @@ function emptyStats(): FramerStats {
   };
 }
 
+/**
+ * A header the moment it is recognised: sync byte plus a parity-valid PID,
+ * before anything is known about the data field. This is the instant a slave
+ * has to act on, so it is delivered synchronously rather than as an event.
+ */
+export interface LinHeader {
+  id: number;
+  pidByte: number;
+  /** Arrival time of the PID byte. */
+  tMs: number;
+}
+
 export class LinFramer {
   /** Bytes not yet resolved into an event, oldest first. */
   private buf: number[] = [];
@@ -156,12 +168,30 @@ export class LinFramer {
   private times: number[] = [];
   readonly stats: FramerStats = emptyStats();
 
+  /**
+   * Called synchronously from push() the moment a header is recognised, once
+   * per header, before the framer waits for the data field. A LIN slave must
+   * start its response within a few milliseconds of the PID, long before the
+   * framer can know whether anyone else answered - probeUnanswered() decides
+   * that only retrospectively, from the next frame's break. Receive-only users
+   * leave this unset. The events push() returns are unaffected.
+   */
+  onHeader?: (header: LinHeader) => void;
+
+  /** Bytes consumed since construction; with a buffer index this names a byte uniquely. */
+  private consumedTotal = 0;
+  /** Absolute position of the sync byte of the last header reported, so a header that is re-scanned while its data field is still arriving is reported once. */
+  private lastHeaderSeq = -1;
+
   /** Bytes held back waiting for more data. Useful for diagnostics. */
   get pending(): number {
     return this.buf.length;
   }
 
   reset(): void {
+    // Dropped bytes still count as consumed, so the next header's absolute
+    // position cannot collide with the last one reported.
+    this.consumedTotal += this.buf.length;
     this.buf = [];
     this.times = [];
   }
@@ -273,6 +303,15 @@ export class LinFramer {
       this.accountPrefix(1, 'parity', events);
       this.consume(1);
       this.stats.parityRejects += 1;
+    }
+
+    // Report the header exactly once. step() re-scans the same header on every
+    // push until its data field has arrived, so a header is named by the
+    // absolute position of its sync byte, which survives consumption.
+    const headerSeq = this.consumedTotal + sync;
+    if (this.onHeader && headerSeq !== this.lastHeaderSeq) {
+      this.lastHeaderSeq = headerSeq;
+      this.onHeader({ id, pidByte, tMs: this.times[sync + 1]! });
     }
 
     if (PROBE_UNANSWERED_IDS.includes(id) && this.probeUnanswered(sync, id, pidByte, events)) {
@@ -430,5 +469,6 @@ export class LinFramer {
   private consume(n: number): void {
     this.buf.splice(0, n);
     this.times.splice(0, n);
+    this.consumedTotal += n;
   }
 }
