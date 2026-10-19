@@ -343,12 +343,13 @@ describe('command counters on the real bus', () => {
     // continues from 7; the acknowledgement trails it.
     const eco = replay(parseCapture(fixture('real-sms-upload-eco-40.lin')).events).state.meta;
     expect(eco.commandCounter).toBe(7);
-    expect(eco.acknowledgedCounter).toBe(1);
-    // The next command's uploads run 8, 9, 12, 13 with no acknowledgement
-    // inside the window.
+    // The fixture runs 45 s past the command, long enough for all four
+    // acknowledgements, so the last one echoes the last upload.
+    expect(eco.acknowledgedCounter).toBe(7);
+    // The next command's uploads run 8, 9, 12, 13.
     const high = replay(parseCapture(fixture('real-sms-upload-high-60.lin')).events).state.meta;
     expect(high.commandCounter).toBe(13);
-    expect(high.acknowledgedCounter).toBeNull();
+    expect(high.acknowledgedCounter).toBe(13);
   });
 
   it('only ever acknowledges a counter the box actually used', () => {
