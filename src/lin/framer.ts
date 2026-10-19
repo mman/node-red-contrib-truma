@@ -178,6 +178,16 @@ export class LinFramer {
    */
   onHeader?: (header: LinHeader) => void;
 
+  /**
+   * An eager sink for events. When set, push() hands events over as they are
+   * produced instead of returning them - in particular everything framed
+   * *before* a header is delivered before onHeader fires for it. A slave needs
+   * that ordering: the request the CP Plus just finished sending must reach
+   * it before the poll that expects the answer. Receive-only users leave this
+   * unset and get the events back from push() as before.
+   */
+  onEvents?: (events: LinEvent[]) => void;
+
   /** Bytes consumed since construction; with a buffer index this names a byte uniquely. */
   private consumedTotal = 0;
   /** Absolute position of the sync byte of the last header reported, so a header that is re-scanned while its data field is still arriving is reported once. */
@@ -212,6 +222,12 @@ export class LinFramer {
     while (this.step(events)) {
       /* keep going while progress is being made */
     }
+    return this.deliver(events);
+  }
+
+  /** Hand accumulated events to the eager sink, if there is one. */
+  private deliver(events: LinEvent[]): LinEvent[] {
+    if (this.onEvents && events.length > 0) this.onEvents(events.splice(0));
     return events;
   }
 
@@ -311,6 +327,8 @@ export class LinFramer {
     const headerSeq = this.consumedTotal + sync;
     if (this.onHeader && headerSeq !== this.lastHeaderSeq) {
       this.lastHeaderSeq = headerSeq;
+      // Whatever was framed ahead of this header goes out first.
+      this.deliver(events);
       this.onHeader({ id, pidByte, tMs: this.times[sync + 1]! });
     }
 
