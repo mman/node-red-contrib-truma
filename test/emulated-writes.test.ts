@@ -101,3 +101,42 @@ describe('our own writes on the real bus', () => {
     expect(off.result.state.settings.operatingStatus).toMatchObject({ label: 'standby' });
   });
 });
+
+describe('our own air-conditioning writes on the real bus', () => {
+  const AC_RUNS: { name: string; mode: string; fan: string; payload: string }[] = [
+    {
+      name: 'real-emulated-write-ac-vent.lin',
+      mode: 'vent',
+      fan: 'low',
+      payload: '04 00 71 01 00 00 00 00 00 00 00 00',
+    },
+    {
+      name: 'real-emulated-write-ac-off.lin',
+      mode: 'off',
+      fan: 'low',
+      payload: '00 00 70 01 00 00 00 00 00 00 00 00',
+    },
+  ];
+  for (const run of AC_RUNS) {
+    it(`${run.mode}: two 0x34 uploads, acknowledged, and frame 0x17 reports it within a second`, () => {
+      const r = writeRun(run.name);
+      expect(r.result.stats.checksumBad).toBe(0);
+      expect(r.uploads.map((u) => (u.kind === 'status-buffer' ? u.buffer.cid : 0))).toEqual([
+        0x34, 0x34,
+      ]);
+      // Byte for byte what the real box uploaded for the same command.
+      for (const u of r.uploads)
+        expect(u.kind === 'status-buffer' && toHex(u.buffer.payload)).toBe(run.payload);
+      expect(r.acks).toEqual([1, 2]);
+      const first = r.uploads[0]!;
+      const reported = r.result.trumaEvents.find(
+        (e) =>
+          e.kind === 'ac' && e.id === 0x17 && e.tMs > first.tMs && e.fields.mode.label === run.mode,
+      );
+      expect(reported).toBeDefined();
+      expect(reported!.tMs - first.tMs).toBeLessThan(1000);
+      expect(r.result.state.ac.mode).toMatchObject({ label: run.mode });
+      expect(r.result.state.ac.fanSpeed).toMatchObject({ label: run.fan });
+    });
+  }
+});
