@@ -398,6 +398,78 @@ checksum, then the payload. Command id `0x33` holds the heating and water settin
 clock; `0x3D` the timer. A buffer written back uses the command id minus one and carries only the
 writable prefix.
 
+### The master's schedule, and its timing
+
+Everything on this bus happens because the CP Plus decided it should. It is the only master; a
+slave never speaks except in the slot that follows a header addressed to it, and there is no way
+for a slave to ask for anything. What a slave learns, it learns when the master next sends it.
+All the figures below are measured from the captures in `test/fixtures`.
+
+**One frame every 52 ms.** The master runs a fixed cycle of eleven slots, 51.9 ms apart (median),
+so one cycle is about 572 ms:
+
+```
+0x20 0x21 0x22   display snapshots (temperatures, energy, vent, voltage)
+0x3C 0x3D        a transport request, and the slot for its answer
+0x17             air-conditioning status
+0x3C 0x3D        a transport request, and the slot for its answer
+0x18             the data-pending poll - only the iNet box answers it
+0x3C 0x3D        a transport request, and the slot for its answer
+```
+
+Three transport pairs per cycle is where everything else goes: the broadcast Read by Identifier
+that enumerates the slaves (one per cycle, hence the 572 ms it recurs at), the Truma heartbeat
+(about every 33 s), downloads of status buffers, and the requests for uploads. A 38-byte buffer
+does not fit one frame, so a download takes seven consecutive `0x3C` slots and an upload seven
+consecutive `0x3D` slots, with the `0x3D` after a download carrying the acknowledgement. A slot
+nobody answers is simply a header followed by the next break 52 ms later.
+
+**The master rests.** At rest it runs that cycle for about five to seven seconds, then goes
+silent for ten to twelve, a period of roughly seventeen seconds; while the heater is working, or
+just after a command, it runs continuously. During a pause nothing moves on the bus at all, and
+whatever sequence was in progress resumes at exactly the point it stopped. That is the
+fourteen-second gap sometimes seen between two upload requests: the same 37 headers lie between
+them as when they are 2.1 s apart, plus one 12.6 s pause. The real iNet box's captures show the
+identical signature, so a slave must simply keep its flag raised and wait.
+
+**What a slave has to do in time.** The header is three bytes - break, sync, protected id -
+which is about 3.1 ms at 9600 baud, 8N1. The LIN specification allows a frame 1.4 times its
+nominal length, which leaves a slave roughly 5 ms after the identifier to start its response;
+the response itself, eight data bytes and a checksum, takes 9.4 ms; and the next header comes
+52 ms after this one, so there is a great deal of slot left over. Measured on a Raspberry Pi 4
+with this code answering: the write starts 0.3 ms after the identifier arrives (p99 0.9 ms,
+worst 6.6 ms in a thousand answers), and the complete response is back on the receive side
+14 ms after the identifier (p99 16 ms) - which includes the kernel's own receive latency of
+about 3 ms, so on the wire it is earlier than that. Delaying every answer by a further 12 ms
+still produced clean frames, because the next slot is so far away. The real iNet box starts its
+answer within the kernel's receive window too, which is why its header and answer always arrive
+in one read.
+
+**How often things are pushed.** The settings buffer (`0x33`) every 57-72 s at rest; within
+about two seconds after a change, then repeatedly two seconds apart while it settles; 2.4 s after
+the master's own boot. The clock (`0x15`) once a minute, on the minute. Air-conditioning and
+energy buffers (`0x35`, `0x37`) alongside the settings after a change. A node that joins a bus
+already running therefore waits on the phase of that cycle - 40 s in one capture, 98 s in another
+
+- while one that is present when the master boots learns everything within three seconds.
+
+**A command, end to end.** The slave raises its flag on `0x18`; the master asks for an upload
+about 1.3 s later and then once per buffer, every 2.1 s; the slave answers each request with its
+seven frames inside the next burst. After the last buffer the flag drops, and the master
+acknowledges each counter with a counter-only buffer about two seconds apart, with its settings
+pushes interleaved - the push that carries the new values is the confirmation, and it comes
+within a few seconds of the last upload when something changed. From flag to confirmation, a
+heating command takes about 25 s if no pause falls inside it, and about 40 s if one does.
+
+**Once, ever.** Registration - the panel's PR SET, which performs Assign NAD - happens once. The
+master keeps its slave table through its own power cycles and through the slave's; a slave that
+disappears is polled for at the normal cadence indefinitely and taken straight back on its old
+address when it answers again. It is also indifferent to the command counter restarting: every
+emulation run on 2026-10-19 began at 1 and every upload was acknowledged.
+
+What is not known: what makes the master pause and resume, and whether it enforces the
+specification's response budget - nothing here has ever been late enough to find out.
+
 ### Things worth knowing, found while building this
 
 - **The break condition is never visible.** Neither node-serialport nor pyserial reports a
