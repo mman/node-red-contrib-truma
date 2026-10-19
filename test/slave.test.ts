@@ -143,7 +143,9 @@ describe('TrumaSlave echo verification', () => {
     const r = h.poll18(0)!;
     h.slave.markSent(r, 1);
     const notices = h.slave.onFrame(echoOf(r.bytes, LIN_ID.DATA_PENDING), 9);
-    expect(notices).toEqual([{ kind: 'echo-ok', tag: 'data-pending idle', latencyMs: 8 }]);
+    expect(notices).toEqual([
+      { kind: 'echo-ok', tag: 'data-pending idle', latencyMs: 8, fromHeaderMs: null },
+    ]);
     expect(h.slave.stats.echoOk).toBe(1);
   });
 
@@ -264,8 +266,25 @@ describe('TrumaSlave command lifecycle', () => {
     expect(h.phases().at(-1)).toBe('confirmed');
   });
 
-  it('reports the panel rejecting the values once everything is acknowledged', () => {
+  it('is confirmed on the last acknowledgement when nothing had to change', () => {
+    // A no-op write, as the first real write on the bus was: the CP Plus
+    // acknowledged all four uploads and then pushed nothing new for a minute,
+    // because there was nothing new. The seed already matches.
     const h = harness();
+    // Whole degrees: a request is rounded to the degree the panel offers.
+    h.seed(0, { target_temp_room: tempToCode(21) });
+    h.queue('a', { targetTempRoom: 21, heatingMode: 'eco', targetTempWater: 60 }, 1);
+    for (let k = 0; k < 4; k++) {
+      h.uploadRequest(1000 + k * 2000);
+      h.drain(1000 + k * 2000 + 52);
+    }
+    for (let c = 1; c <= 4; c++) h.ack(c, 9000 + c * 100);
+    expect(h.phases().slice(-2)).toEqual(['acked', 'confirmed']);
+    expect(h.slave.activeCommand).toBeUndefined();
+  });
+
+  it('reports the panel rejecting the values once everything is acknowledged', () => {
+    const h = harness({ ackTimeoutMs: 15_000 });
     h.seed(0);
     h.queue('a', WANT, 1);
     for (let k = 0; k < 4; k++) {

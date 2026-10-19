@@ -102,6 +102,7 @@ export class WorkerCore {
   private statsTimer?: unknown;
   private histogram?: IntervalHistogram;
   private headerToWrite: number[] = [];
+  private writeToEcho: number[] = [];
   private headerToEcho: number[] = [];
   /** The answer last prepared per frame id, for comparing with a real box's. */
   private lastPrepared = new Map<number, PreparedResponse>();
@@ -273,6 +274,7 @@ export class WorkerCore {
     const port = this.writable;
     if (!port || !this.txEnabled) return;
     const sentAt = this.elapsed();
+    response.headerTMs = h.tMs;
     port.write(response.bytes, (err) => {
       if (err)
         this.deps.post({ type: 'error', message: `write failed: ${err.message}`, fatal: false });
@@ -301,7 +303,7 @@ export class WorkerCore {
         if (this.mode === 'active' && this.txEnabled) this.emit(notices);
         else {
           for (const n of notices) {
-            if (n.kind === 'echo-ok') this.sample(this.headerToEcho, n.latencyMs);
+            if (n.kind === 'echo-ok') this.sampleEcho(n);
             // Not transmitting, so an answer on our frames is the real box's:
             // compare it with what we would have said. This is the live
             // shadow test, run against the real device before replacing it.
@@ -338,7 +340,7 @@ export class WorkerCore {
           });
           break;
         case 'echo-ok':
-          this.sample(this.headerToEcho, n.latencyMs);
+          this.sampleEcho(n);
           break;
         case 'echo-mismatch':
           this.disableTx(
@@ -562,6 +564,7 @@ export class WorkerCore {
         },
         latency: {
           headerToWrite: summariseLatency(this.headerToWrite),
+          writeToEcho: summariseLatency(this.writeToEcho),
           headerToEcho: summariseLatency(this.headerToEcho),
         },
         shadow: { ...this.shadow },
@@ -601,6 +604,11 @@ export class WorkerCore {
     // One real answer consumes one prepared answer; for 0x3D the next poll
     // gets a fresh one or nothing, as it would have on the wire.
     this.lastPrepared.delete(id);
+  }
+
+  private sampleEcho(n: { latencyMs: number; fromHeaderMs: number | null }): void {
+    this.sample(this.writeToEcho, n.latencyMs);
+    if (n.fromHeaderMs !== null) this.sample(this.headerToEcho, n.fromHeaderMs);
   }
 
   private sample(series: number[], value: number): void {

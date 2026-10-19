@@ -86,9 +86,15 @@ export interface WorkerStats {
     staleDropped: number;
     uploads: number;
   };
-  /** From the PID byte's arrival to the write call, and to the echo's arrival. */
+  /**
+   * From the PID byte's arrival to the write call; from the write call to the
+   * echo's arrival (transmission time plus receive latency); and from the PID
+   * byte's arrival to the echo's arrival, which is the response's end as this
+   * side sees it. All in ms.
+   */
   latency: {
     headerToWrite: { n: number; p50: number; p99: number; max: number };
+    writeToEcho: { n: number; p50: number; p99: number; max: number };
     headerToEcho: { n: number; p50: number; p99: number; max: number };
   };
   /** Event-loop delay inside the worker, p99 in ms. */

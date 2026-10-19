@@ -241,7 +241,9 @@ describe('WorkerCore in active mode', () => {
     const stats = r.of('stats').at(-1)!.stats;
     expect(stats.slave.sent).toBe(1);
     expect(stats.latency.headerToWrite.n).toBe(1);
+    expect(stats.latency.writeToEcho.n).toBe(1);
     expect(stats.latency.headerToEcho.n).toBe(1);
+    expect(stats.latency.headerToEcho.p50).toBeGreaterThanOrEqual(stats.latency.headerToWrite.p50);
     expect(stats.loopDelayP99).toBe(0.5);
     await r.core.close('test');
   });

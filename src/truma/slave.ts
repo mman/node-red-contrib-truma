@@ -59,6 +59,8 @@ export interface PreparedResponse {
   tag: string;
   /** When it was prepared; a queued answer is only valid for a short while. */
   preparedTMs: number;
+  /** When the header it answers arrived; set by the caller when it transmits. */
+  headerTMs?: number;
 }
 
 export type CommandPhase =
@@ -76,7 +78,7 @@ export type CommandPhase =
 
 export type SlaveNotice =
   | { kind: 'command'; id: string; phase: CommandPhase; detail: string; counters?: number[] }
-  | { kind: 'echo-ok'; tag: string; latencyMs: number }
+  | { kind: 'echo-ok'; tag: string; latencyMs: number; fromHeaderMs: number | null }
   | { kind: 'echo-mismatch'; tag: string; sent: Uint8Array; received: Uint8Array }
   | { kind: 'echo-missing'; tag: string }
   | { kind: 'foreign-answer'; id: number; data: Uint8Array }
@@ -110,7 +112,13 @@ export const RESPONSE_MAX_AGE_MS = 1_000;
 export const ECHO_MAX_AGE_MS = 40;
 export const UPLOAD_REQUEST_TIMEOUT_MS = 30_000;
 export const COMMAND_TIMEOUT_MS = 120_000;
-export const ACK_TIMEOUT_MS = 15_000;
+/**
+ * After the last upload, how long to wait for the acknowledgements and the
+ * settings push that carries the values. The CP Plus pushes promptly when
+ * something changed, but a write that changed nothing is followed only by its
+ * ordinary push, 57-72 s later - so the window spans a full cycle.
+ */
+export const ACK_TIMEOUT_MS = 90_000;
 export const BUS_QUIET_MS = 20_000;
 export const MAX_RETRIES = 3;
 
@@ -298,7 +306,15 @@ export class TrumaSlave {
     }
     this.stats.echoOk += 1;
     this.consecutiveMissing = 0;
-    return [{ kind: 'echo-ok', tag: pending.response.tag, latencyMs: tMs - pending.sentTMs }];
+    return [
+      {
+        kind: 'echo-ok',
+        tag: pending.response.tag,
+        latencyMs: tMs - pending.sentTMs,
+        fromHeaderMs:
+          pending.response.headerTMs === undefined ? null : tMs - pending.response.headerTMs,
+      },
+    ];
   }
 
   /** Decoded traffic: requests to answer, seeds to keep, acknowledgements to match. */
@@ -627,9 +643,42 @@ export class TrumaSlave {
     if (!c || !c.counters.includes(counter)) return [];
     c.acked.add(counter);
     if (c.phase === 'awaiting-ack' && c.acked.size === c.counters.length) {
-      return [this.setPhase(c, 'acked', `all ${c.counters.length} uploads acknowledged`)];
+      const out = [this.setPhase(c, 'acked', `all ${c.counters.length} uploads acknowledged`)];
+      // A write that asked for what the CP Plus already reports gets no
+      // prompt push - there is nothing new to report - so the last push is
+      // the confirmation. Seen on the real bus with a no-op write.
+      if (this.seedMatchesCommand(c)) {
+        this.current = undefined;
+        out.push(
+          this.setPhase(
+            c,
+            'confirmed',
+            'acknowledged, and the CP Plus already reports the values that were sent',
+          ),
+        );
+      }
+      return out;
     }
     return [];
+  }
+
+  /** Whether the settings the CP Plus last pushed already carry what the command sent. */
+  private seedMatchesCommand(c: InFlightCommand): boolean {
+    if (!this.seed) return false;
+    if (c.command.touches.heating) {
+      const ours = c.uploads.find((u) => u.cid === COMMAND_STATUS.cidWrite)?.payload;
+      return ours !== undefined && sameBytes(this.seed.status.subarray(0, ours.length), ours);
+    }
+    const v = c.command.values;
+    const ac = this.seed.ac;
+    if (!ac) return false;
+    const wantTarget =
+      v.ac_target_temp === 0 ? null : Math.round((v.ac_target_temp / 10 - 273) * 10) / 10;
+    return (
+      ac.mode === v.ac_mode &&
+      (v.ac_mode === 0 || ac.fanSpeed === v.ac_fan_speed) &&
+      (wantTarget === null || ac.targetTemp === wantTarget)
+    );
   }
 
   /**

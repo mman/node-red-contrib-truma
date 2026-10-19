@@ -876,6 +876,7 @@ async function cmdEmulate(options: Options, io: CliIO): Promise<number> {
           io.err(
             `${stamp()} stats: sent ${m.stats.slave.sent}, echo ok ${m.stats.slave.echoOk}, mismatch ${m.stats.slave.echoMismatch}, missing ${m.stats.slave.echoMissing}, foreign ${m.stats.slave.foreignAnswers}, stale ${m.stats.slave.staleDropped}` +
               ` | header→write p50 ${l.headerToWrite.p50.toFixed(2)} p99 ${l.headerToWrite.p99.toFixed(2)} max ${l.headerToWrite.max.toFixed(2)} ms (n=${l.headerToWrite.n})` +
+              ` | write→echo p50 ${l.writeToEcho.p50.toFixed(2)} p99 ${l.writeToEcho.p99.toFixed(2)} max ${l.writeToEcho.max.toFixed(2)} ms (n=${l.writeToEcho.n})` +
               ` | header→echo p50 ${l.headerToEcho.p50.toFixed(2)} p99 ${l.headerToEcho.p99.toFixed(2)} max ${l.headerToEcho.max.toFixed(2)} ms (n=${l.headerToEcho.n})` +
               ` | shadow ${m.stats.shadow.compared} compared, ${m.stats.shadow.mismatched} mismatched` +
               ` | loop p99 ${m.stats.loopDelayP99.toFixed(2)} ms | discarded ${m.stats.framer.bytesDiscarded}, bad checksum ${m.stats.framer.checksumBad}`,
