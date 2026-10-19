@@ -103,6 +103,9 @@ export class WorkerCore {
   private histogram?: IntervalHistogram;
   private headerToWrite: number[] = [];
   private headerToEcho: number[] = [];
+  /** The answer last prepared per frame id, for comparing with a real box's. */
+  private lastPrepared = new Map<number, PreparedResponse>();
+  private shadow = { compared: 0, mismatched: 0 };
   private closed = false;
 
   constructor(
@@ -242,6 +245,9 @@ export class WorkerCore {
   private onHeader(h: LinHeader): void {
     const response = this.slave.onHeader(h.id, h.tMs);
     if (!response) return;
+    this.lastPrepared.set(h.id, response);
+    const only = this.options?.answerIds;
+    if (only && !only.includes(h.id)) return;
     if (this.mode === 'active' && this.txEnabled && this.writable) {
       const delay = this.options?.responseDelayMs ?? 0;
       if (delay > 0) {
@@ -293,9 +299,15 @@ export class WorkerCore {
         // else's and expected; the slave's verdicts matter only while active.
         const notices = this.slave.onFrame(e, tMs);
         if (this.mode === 'active' && this.txEnabled) this.emit(notices);
-        else
-          for (const n of notices)
+        else {
+          for (const n of notices) {
             if (n.kind === 'echo-ok') this.sample(this.headerToEcho, n.latencyMs);
+            // Not transmitting, so an answer on our frames is the real box's:
+            // compare it with what we would have said. This is the live
+            // shadow test, run against the real device before replacing it.
+            if (n.kind === 'foreign-answer') this.compareShadow(n.id, n.data);
+          }
+        }
       } else if (e.kind === 'unanswered-header' && e.id === LIN_ID.DATA_PENDING) {
         if (this.guard.phase === 'listening' || this.guard.phase === 'waiting')
           this.guard.unansweredPolls += 1;
@@ -551,6 +563,7 @@ export class WorkerCore {
           headerToWrite: summariseLatency(this.headerToWrite),
           headerToEcho: summariseLatency(this.headerToEcho),
         },
+        shadow: { ...this.shadow },
         loopDelayP99: this.deps.loopDelayP99
           ? this.deps.loopDelayP99()
           : this.histogram
@@ -566,6 +579,23 @@ export class WorkerCore {
       foreignInetbox: this.state.meta.inetboxPresent,
     });
     this.statsTimer = this.deps.setTimer(() => this.postStats(), STATS_INTERVAL_MS);
+  }
+
+  private compareShadow(id: number, real: Uint8Array): void {
+    const ours = this.lastPrepared.get(id);
+    if (!ours) return;
+    this.shadow.compared += 1;
+    if (hex(ours.data) !== hex(real)) {
+      this.shadow.mismatched += 1;
+      this.deps.post({
+        type: 'log',
+        level: 'warn',
+        text: `shadow mismatch on frame 0x${id.toString(16)}: we would send ${hex(ours.data)} (${ours.tag}), the box sent ${hex(real)}`,
+      });
+    }
+    // One real answer consumes one prepared answer; for 0x3D the next poll
+    // gets a fresh one or nothing, as it would have on the wire.
+    this.lastPrepared.delete(id);
   }
 
   private sample(series: number[], value: number): void {

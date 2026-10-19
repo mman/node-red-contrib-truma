@@ -43,6 +43,8 @@ export interface WorkerOpenOptions {
   stateIntervalMs?: number;
   /** Artificial delay before each response, for the latency experiment only. */
   responseDelayMs?: number;
+  /** Answer only these frame ids, e.g. [0x18] for the first hardware step. */
+  answerIds?: number[];
   silenceWarnMs?: number;
   defaultTargetTempRoom?: number;
 }
@@ -85,6 +87,11 @@ export interface WorkerStats {
   };
   /** Event-loop delay inside the worker, p99 in ms. */
   loopDelayP99: number;
+  /**
+   * In passive and dry-run modes, how often the answer we prepared matched
+   * what the real iNet box then put on the wire. The live shadow test.
+   */
+  shadow: { compared: number; mismatched: number };
 }
 
 /** Worker → node. */

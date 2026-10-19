@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { WorkerCore, GUARD_MIN_UNANSWERED_POLLS } from '../src/worker-core.js';
 import type { FromWorker, WorkerMode } from '../src/worker-protocol.js';
-import { COMMAND_STATUS } from '../src/truma/fields.js';
 import { tempToCode } from '../src/truma/conversions.js';
 import {
   DATA_PENDING_IDLE,

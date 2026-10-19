@@ -24,6 +24,10 @@ import { replay, type Rechunk } from './replay.js';
 import { renderLinEvent, renderState, renderTrumaEvent } from './render.js';
 import { applyEvents, emptyState, summarise } from './truma/state.js';
 import { KNOWN_IDS, LIN_ID } from './lin/pid.js';
+import { WorkerCore } from './worker-core.js';
+import type { FromWorker, WorkerMode } from './worker-protocol.js';
+import type { TrumaCommandInput } from './truma/command.js';
+import { tempFromCode } from './truma/conversions.js';
 
 export interface CliIO {
   out(line: string): void;
@@ -48,6 +52,7 @@ Commands
   import <kind> <in> [out]  Convert a foreign log; kind is "pylog" or "womolin"
   trim <in> <out>           Cut a time window out of a capture
   ports                     List the serial ports this system can see
+  emulate                   Answer as the iNet box (see Emulation below)
 
 Common options
   -p, --port <path>         Serial device (default /dev/serial0)
@@ -63,8 +68,22 @@ Common options
       --quiet               Suppress progress on stderr
       --verify              Report where an imported log disagrees with us
 
-Safety: this tool only ever reads. If a real iNet box is on the bus, leave the
-transceiver's TX pin unconnected as well.
+Emulation (the only command that can transmit)
+      --mode <m>            passive (default) | dry-run | active
+      --i-removed-the-inetbox
+                            Required for --mode active: confirms the real box is off the bus
+      --listen-ms <n>       Listen this long for another box before transmitting (20000)
+      --duties <d>          all (default) | 18: answer only the data-pending poll
+      --delay-ms <n>        Delay every answer by this much - the latency experiment
+      --write <json>        Once armed and seeded, send this command, e.g.
+                            '{"heatingMode":"eco","targetTempRoom":19}'
+      --noop-write          Once seeded, re-send the current settings unchanged
+      --capture <file.lin>  Record received and transmitted bytes while emulating
+
+Safety: every command but \`emulate\` only ever reads, and \`emulate\` transmits
+only in --mode active, only with --i-removed-the-inetbox, and only after it has
+listened for another iNet box and heard none. If a real iNet box is on the bus,
+leave the transceiver's TX pin unconnected as well.
 `;
 
 type Options = {
@@ -80,6 +99,14 @@ type Options = {
   only?: number;
   quiet: boolean;
   verify: boolean;
+  mode: WorkerMode;
+  iRemovedTheInetbox: boolean;
+  listenMs?: number;
+  duties: 'all' | '18';
+  delayMs?: number;
+  write?: string;
+  noopWrite: boolean;
+  capture?: string;
 };
 
 function parseRechunk(value: string | undefined): Rechunk | undefined {
@@ -102,6 +129,18 @@ function parseId(value: string | undefined): number | undefined {
   return id & 0x3f;
 }
 
+function parseMode(value: string | undefined): WorkerMode {
+  if (value === undefined) return 'passive';
+  if (value === 'passive' || value === 'dry-run' || value === 'active') return value;
+  throw new Error(`--mode wants passive, dry-run or active, got "${value}"`);
+}
+
+function parseDuties(value: string | undefined): 'all' | '18' {
+  if (value === undefined || value === 'all') return 'all';
+  if (value === '18' || value === '0x18') return '18';
+  throw new Error(`--duties wants all or 18, got "${value}"`);
+}
+
 export async function runCli(argv: string[], io: CliIO = consoleIO): Promise<number> {
   let parsed;
   try {
@@ -121,6 +160,14 @@ export async function runCli(argv: string[], io: CliIO = consoleIO): Promise<num
         only: { type: 'string' },
         quiet: { type: 'boolean', default: false },
         verify: { type: 'boolean', default: false },
+        mode: { type: 'string' },
+        'i-removed-the-inetbox': { type: 'boolean', default: false },
+        'listen-ms': { type: 'string' },
+        duties: { type: 'string' },
+        'delay-ms': { type: 'string' },
+        write: { type: 'string' },
+        'noop-write': { type: 'boolean', default: false },
+        capture: { type: 'string' },
         help: { type: 'boolean', short: 'h', default: false },
       },
     });
@@ -179,6 +226,14 @@ export async function runCli(argv: string[], io: CliIO = consoleIO): Promise<num
       only: parseId(values.only),
       quiet: values.quiet,
       verify: values.verify,
+      mode: parseMode(values.mode),
+      iRemovedTheInetbox: values['i-removed-the-inetbox'],
+      listenMs: millis(values['listen-ms'], '--listen-ms'),
+      duties: parseDuties(values.duties),
+      delayMs: millis(values['delay-ms'], '--delay-ms'),
+      write: values.write,
+      noopWrite: values['noop-write'],
+      capture: values.capture,
     };
   } catch (err) {
     io.err(err instanceof Error ? err.message : String(err));
@@ -203,6 +258,8 @@ export async function runCli(argv: string[], io: CliIO = consoleIO): Promise<num
         return await cmdImport(positionals[1], positionals[2], positionals[3], options, io);
       case 'trim':
         return await cmdTrim(positionals[1], positionals[2], options, io);
+      case 'emulate':
+        return await cmdEmulate(options, io);
       default:
         io.err(`unknown command "${command}"`);
         io.err('');
@@ -728,4 +785,193 @@ if (require.main === module) {
       process.stderr.write(`${err instanceof Error ? err.stack : String(err)}\n`);
       process.exitCode = 1;
     });
+}
+
+/**
+ * Run the iNet box emulation in this process, for the hardware steps: the
+ * latency experiment, presence, and the first writes - each of them with the
+ * real iNet box physically removed from the bus.
+ */
+async function cmdEmulate(options: Options, io: CliIO): Promise<number> {
+  if (options.mode === 'active' && !options.iRemovedTheInetbox) {
+    io.err('--mode active transmits on the bus. Confirm the real iNet box is disconnected with');
+    io.err('--i-removed-the-inetbox, or use --mode dry-run to see what would be sent.');
+    return 2;
+  }
+  let input: TrumaCommandInput | undefined;
+  if (options.write !== undefined) {
+    try {
+      input = JSON.parse(options.write) as TrumaCommandInput;
+    } catch (err) {
+      io.err(
+        `--write wants JSON, got "${options.write}": ${err instanceof Error ? err.message : err}`,
+      );
+      return 2;
+    }
+  }
+  if ((input || options.noopWrite) && options.mode !== 'active') {
+    io.err(
+      '--write and --noop-write need --mode active; in dry-run the command would never be asked for',
+    );
+    return 2;
+  }
+
+  const seconds = options.seconds ?? 120;
+  const writer = options.capture
+    ? new CaptureWriter({
+        path: options.capture,
+        onError: (err) => io.err(`capture failed: ${err.message}`),
+        fields: {
+          port: options.port,
+          baud: options.baud,
+          mode: `emulate ${options.mode}`,
+          started: new Date().toISOString(),
+          clock: 'hrtime-monotonic, ms since started',
+          tool: `node-red-contrib-truma, node ${process.version}, ${process.platform}-${process.arch}`,
+          note: options.note,
+        },
+      })
+    : undefined;
+
+  const t0 = Date.now();
+  const stamp = () => `[${((Date.now() - t0) / 1000).toFixed(1).padStart(6)}s]`;
+  let exitCode = 0;
+  let commandSent = false;
+  let armed = false;
+  let lastState: (FromWorker & { type: 'state' }) | undefined;
+
+  const core = new WorkerCore({
+    post: (m) => {
+      switch (m.type) {
+        case 'ready':
+        case 'opened':
+          io.err(`${stamp()} ${m.type}${m.type === 'opened' ? ` in ${m.mode} mode` : ''}`);
+          break;
+        case 'guard':
+          io.err(`${stamp()} guard ${m.phase}: ${m.detail}`);
+          break;
+        case 'tx-state':
+          io.err(
+            `${stamp()} transmission ${m.txEnabled ? 'ENABLED' : 'disabled'}` +
+              (m.reason ? ` (${m.reason}${m.detail ? `: ${m.detail}` : ''})` : ''),
+          );
+          if (m.txEnabled) armed = true;
+          if (!m.txEnabled && m.reason && m.reason !== 'guard' && m.reason !== 'mode') exitCode = 1;
+          break;
+        case 'command-update':
+          io.err(
+            `${stamp()} command ${m.id}: ${m.phase}${m.counters?.length ? ` counters ${m.counters.join(',')}` : ''} - ${m.detail}`,
+          );
+          if (['failed', 'rejected-by-panel', 'unconfirmed'].includes(m.phase)) exitCode = 1;
+          break;
+        case 'would-tx':
+          if (!options.quiet) {
+            io.err(
+              `${stamp()} would answer 0x${m.id.toString(16)} with ${toHexBytes(m.bytes)} (${m.tag}), decided after ${m.decidedAfterMs.toFixed(2)} ms`,
+            );
+          }
+          break;
+        case 'stats': {
+          const l = m.stats.latency;
+          io.err(
+            `${stamp()} stats: sent ${m.stats.slave.sent}, echo ok ${m.stats.slave.echoOk}, mismatch ${m.stats.slave.echoMismatch}, missing ${m.stats.slave.echoMissing}, foreign ${m.stats.slave.foreignAnswers}, stale ${m.stats.slave.staleDropped}` +
+              ` | header→write p50 ${l.headerToWrite.p50.toFixed(2)} p99 ${l.headerToWrite.p99.toFixed(2)} max ${l.headerToWrite.max.toFixed(2)} ms (n=${l.headerToWrite.n})` +
+              ` | header→echo p50 ${l.headerToEcho.p50.toFixed(2)} p99 ${l.headerToEcho.p99.toFixed(2)} max ${l.headerToEcho.max.toFixed(2)} ms (n=${l.headerToEcho.n})` +
+              ` | shadow ${m.stats.shadow.compared} compared, ${m.stats.shadow.mismatched} mismatched` +
+              ` | loop p99 ${m.stats.loopDelayP99.toFixed(2)} ms | discarded ${m.stats.framer.bytesDiscarded}, bad checksum ${m.stats.framer.checksumBad}`,
+          );
+          break;
+        }
+        case 'log':
+          io.err(`${stamp()} ${m.level}: ${m.text}`);
+          break;
+        case 'error':
+          io.err(`${stamp()} error: ${m.message}`);
+          if (m.fatal) exitCode = 1;
+          break;
+        case 'silence':
+          io.err(
+            `${stamp()} ${m.recovered ? 'data resumed after' : 'no data for'} ${(m.forMs / 1000).toFixed(1)}s`,
+          );
+          break;
+        case 'chunk':
+          writer?.write({ kind: m.kind, tMs: m.tMs, bytes: m.bytes });
+          break;
+        case 'state':
+          lastState = m;
+          break;
+        default:
+          break;
+      }
+    },
+  });
+
+  io.err(
+    `emulating on ${options.port} in ${options.mode} mode for ${seconds}s (Ctrl-C to stop)...`,
+  );
+  try {
+    await core.open({
+      port: options.port,
+      baud: options.baud,
+      mode: options.mode,
+      listenMs: options.listenMs,
+      responseDelayMs: options.delayMs,
+      answerIds: options.duties === '18' ? [LIN_ID.DATA_PENDING] : undefined,
+      chunks: writer !== undefined,
+      stateIntervalMs: 1000,
+    });
+  } catch (err) {
+    io.err(`cannot open ${options.port}: ${err instanceof Error ? err.message : err}`);
+    await writer?.close();
+    return 1;
+  }
+
+  // Once armed and seeded, send the command, if any.
+  const sendWhenReady = () => {
+    if (commandSent || options.mode !== 'active' || !armed) return;
+    const seed = core.slave.currentSeed;
+    if (!seed || seed.status.length === 0) return;
+    let toSend = input;
+    if (!toSend && options.noopWrite) {
+      const settings = lastState?.state.settings ?? core.currentState.settings;
+      toSend = {
+        targetTempRoom: settings.targetTempRoom,
+        heatingMode: (settings.heatingMode?.label as TrumaCommandInput['heatingMode']) ?? 'off',
+        targetTempWater: settings.targetTempWater ?? 0,
+      };
+      io.err(`${stamp()} no-op write: ${JSON.stringify(toSend)}`);
+    }
+    if (!toSend) return;
+    commandSent = true;
+    void core.handle({ type: 'command', id: 'cli', input: toSend });
+  };
+  const poll = setInterval(sendWhenReady, 500);
+
+  await new Promise<void>((resolve) => {
+    const stop = () => {
+      clearTimeout(timer);
+      process.off('SIGINT', stop);
+      resolve();
+    };
+    const timer = setTimeout(stop, seconds * 1000);
+    process.once('SIGINT', stop);
+  });
+  clearInterval(poll);
+  await core.close('finished');
+  await writer?.close();
+  const s = core.slave.stats;
+  io.err(
+    `done: ${s.headers} headers, ${s.sent} sent, ${s.echoOk} echoes verified, ${s.echoMismatch} mismatched, ${s.echoMissing} missing, ${s.foreignAnswers} foreign, ${s.uploads} uploads`,
+  );
+  const st = core.currentState.settings;
+  if (st.targetTempRoom !== null || st.heatingMode) {
+    io.err(
+      `final settings: room ${st.targetTempRoom ?? 'off'} ${st.heatingMode?.label ?? ''}, water ${tempFromCode(0) === null ? (st.targetTempWater ?? 'off') : ''}`,
+    );
+  }
+  return exitCode;
+}
+
+function toHexBytes(bytes: Uint8Array): string {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join(' ');
 }
