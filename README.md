@@ -338,9 +338,10 @@ npx truma-lin emulate --mode active --i-removed-the-inetbox --duties 18 -s 120
 # 4. Find the master's tolerance: delay every answer, see when echoes stop being accepted.
 npx truma-lin emulate --mode active --i-removed-the-inetbox --duties 18 --delay-ms 4 -s 120
 
-# 5. All duties for an hour: presence. Pass = 0 foreign, 0 mismatch, the CP Plus back on its
-#    normal cadence.
-npx truma-lin emulate --mode active --i-removed-the-inetbox -s 3600 --capture captures/presence.lin
+# 5. All duties: presence. Pass = 0 foreign, 0 mismatch, every identifier poll, heartbeat and
+#    download answered. (The CP Plus polls for the box at the same ~570 ms whether or not one
+#    answers, so its cadence tells you nothing; the upload path in step 6 is the acceptance test.)
+npx truma-lin emulate --mode active --i-removed-the-inetbox -s 600 --capture captures/presence.lin
 
 # 6. The first write re-sends the current settings unchanged, then a real one.
 npx truma-lin emulate --mode active --i-removed-the-inetbox --noop-write -s 180
@@ -349,8 +350,32 @@ npx truma-lin emulate --mode active --i-removed-the-inetbox -s 180 \
 ```
 
 Every run prints the guard's decision, each command's phases, and statistics every five seconds:
-echoes verified and mismatched, the latency from header to write and to echo, the live shadow
-comparison, and the worker's event-loop delay.
+echoes verified and mismatched, the latency from header to write, from write to echo and from
+header to echo, the live shadow comparison, and the worker's event-loop delay.
+
+### Measured on the real bus
+
+Raspberry Pi 4, PL011 UART, Node 22, Combi 4 with CP Plus, 2026-10-19. The captures are in
+`test/fixtures/real-emulated-*.lin` and a test holds the decoder to them.
+
+| Step                                       | Result                                                                                          |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------------- |
+| Live shadow, real box present, 1 h         | 22,048 headers, 3,357 real answers compared, **0 mismatched**                                   |
+| Dry-run, box removed                       | guard passed after 20 s: 14 polls unanswered, 0 foreign; answers decided in 0.2–1.2 ms          |
+| Poll-only, active                          | 39 sent, 39 echoes verified, 0 mismatched                                                       |
+| Response delayed 2–12 ms                   | every echo still clean; the next slot is 52 ms away, so a late answer does not collide          |
+| Full duties, 150 s                         | 129 sent, 129 verified; identifier 44/45, heartbeat 5/5, downloads acknowledged 5/5             |
+| No-op write                                | four upload requests, **counters 1–4 acknowledged**                                             |
+| Heating eco 19 °C, then off                | both confirmed by the CP Plus's push and on the panel; operating status 2 → 6 → 7 and back to 2 |
+| Latency, header → write                    | p50 0.3 ms, p99 0.9 ms, worst 6.6 ms over ~1,000 answers                                        |
+| Latency, header → echo (response complete) | p50 14.0 ms, p99 16 ms, worst 25 ms                                                             |
+| Worker event-loop delay                    | p99 1.2–1.8 ms                                                                                  |
+
+Two things the bus taught on the day: the CP Plus accepts a command counter that restarts at 1
+on every run, so continuity across restarts is not enforced (the node persists it anyway); and a
+write that changes nothing is followed by no prompt settings push - there is nothing new to
+report - so a command whose uploads are all acknowledged while the last push already carries its
+values is confirmed on that acknowledgement.
 
 ## How it works
 
