@@ -1,11 +1,13 @@
 # node-red-contrib-truma
 
 A Node-RED node that reads the LIN bus between a Truma CP Plus control panel and a Truma iNet
-box, and reports the heater's settings and status.
+box, reports the heater's settings and status, and - with the real iNet box removed - takes the
+box's place so a flow can change those settings.
 
-> **This release only ever listens.** It has no code path that can transmit, and the serial
-> interface it uses does not even expose a write method. Control is a later phase; see
-> [Why listening comes first](#why-listening-comes-first).
+> **Passive by default.** In its default mode the node only listens, through a serial interface
+> that has no write method. Writing is a separate mode that must be switched on and confirmed,
+> transmits only after the node has listened for another iNet box and heard none, and stops the
+> moment anything suggests one. See [Controlling the heater](#controlling-the-heater).
 
 ## Why
 
@@ -39,15 +41,20 @@ whole frame may take 1.4 × (34 + 90) bit times ≈ 18.1 ms, of which the header
 and start transmitting.
 
 Node-RED's event loop is shared with every other flow in the instance, so a single slow Function
-node could blow that budget and corrupt a frame on a bus that controls a gas appliance. Rather
-than guess, this release **measures**: `truma-lin stats` prints a histogram of how long the real
-iNet box on your bus takes to answer, and both the node and the capture file record the event
-loop delay alongside. Those two numbers decide whether control can live in a Node-RED flow, in a
-worker thread, or in a separate process.
+node could blow that budget and corrupt a frame on a bus that controls a gas appliance. That is
+why the part of this node that answers the bus runs on a **worker thread of its own**, with a
+small heap so that a garbage collection pause stays short, and reports its own event-loop delay
+so the node can warn when answers might be late. On a Raspberry Pi 4 that delay measures a p99
+of about 1.5 ms.
 
-There is also a simpler reason to listen first. If a real iNet box is connected, it answers at
-node address `0x03`. A second device answering the same address collides with it and corrupts
-frames. So while a real iNet box is on the bus, nothing else may transmit — and this node
+Listening first was also how the protocol was learned. Everything this node says on the bus was
+first observed from a real iNet box - 25 captures, byte for byte - and the responder is held to
+them by a test that replays every capture with our code standing in for the box. Before the real
+box was ever unplugged, the same comparison ran live for an hour: **0 mismatches**.
+
+The simpler reason still stands. If a real iNet box is connected, it answers at node address
+`0x03`, and a second device answering the same address collides with it and corrupts frames. So
+while a real iNet box is on the bus, nothing else may transmit - and in passive mode this node
 cannot.
 
 ## Hardware
@@ -57,22 +64,22 @@ Tested against a Truma Combi 4 with a CP Plus panel. **The CP Plus must be "inet
 You need a LIN-to-UART transceiver module between the bus and the host's UART. On the common
 breakout:
 
-| Transceiver pin | Connects to                                |
-| --------------- | ------------------------------------------ |
-| `12V`           | the same 12 V supply that powers the Combi |
-| `GND`           | a ground pin on the host, and RJ12 pin 5   |
-| `LIN`           | RJ12 pin 3                                 |
-| `TX`            | the host's UART **RX** (GPIO 15 on a Pi)   |
-| `RX`            | **leave unconnected** — see below          |
-| `INH`, `SLP`    | unused                                     |
+| Transceiver pin | Connects to                                                                  |
+| --------------- | ---------------------------------------------------------------------------- |
+| `12V`           | the same 12 V supply that powers the Combi                                   |
+| `GND`           | a ground pin on the host, and RJ12 pin 5                                     |
+| `LIN`           | RJ12 pin 3                                                                   |
+| `TX`            | the host's UART **RX** (GPIO 15 on a Pi)                                     |
+| `RX`            | the host's UART **TX** (GPIO 14) — **only for the control phase**, see below |
+| `INH`, `SLP`    | unused                                                                       |
 
 The RJ12 connector (6P6C) plugs into any port on the Combi, or into a splitter inserted between
 the Combi and the CP Plus. Standard RJ12 cables work.
 
-**Leave the transceiver's `RX` pin unconnected.** Nothing in this release transmits, so the host's
-TX line has no job — and with it disconnected the tap is physically incapable of disturbing a bus
-that a real iNet box is driving. Connect it only when you reach the control phase, and then only
-with the real iNet box removed.
+**While a real iNet box is on the bus, leave the transceiver's `RX` pin unconnected.** In passive
+mode nothing transmits, so the host's TX line has no job - and with it disconnected the tap is
+physically incapable of disturbing a bus that a real iNet box is driving. Connect it only when
+you reach the control phase, and then only with the real iNet box removed.
 
 ## Preparing the Raspberry Pi
 
@@ -196,20 +203,27 @@ Drag in the **truma** node, set the serial port, and deploy.
 
 ### Configuration
 
-| Setting                | Default        | Meaning                                                     |
-| ---------------------- | -------------- | ----------------------------------------------------------- |
-| Serial port            | `/dev/serial0` | The device to listen on.                                    |
-| Baud                   | `9600`         | The Truma bus rate. Do not change without reason.           |
-| Only emit when changed | on             | Suppress messages that would repeat the previous state.     |
-| Min interval           | `1000` ms      | Never emit more often than this, however chatty the bus is. |
-| Emit decoded events    | off            | Send every decoded event on output 2.                       |
-| Log every frame        | off            | Very noisy; for debugging.                                  |
-| Capture to             | off            | Path to a `.lin` file to record raw traffic into.           |
+| Setting                | Default        | Meaning                                                                                                 |
+| ---------------------- | -------------- | ------------------------------------------------------------------------------------------------------- |
+| Serial port            | `/dev/serial0` | The device to listen on.                                                                                |
+| Baud                   | `9600`         | The Truma bus rate. Do not change without reason.                                                       |
+| Only emit when changed | on             | Suppress messages that would repeat the previous state.                                                 |
+| Min interval           | `1000` ms      | Never emit more often than this, however chatty the bus is.                                             |
+| Emit decoded events    | off            | Send every decoded event on output 2.                                                                   |
+| Log every frame        | off            | Very noisy; for debugging.                                                                              |
+| Capture to             | off            | Path to a `.lin` file to record raw traffic into.                                                       |
+| Mode                   | passive        | `passive`, `dry-run` or `active`; see [Controlling the heater](#controlling-the-heater).                |
+| Confirmation           | off            | For active mode: the real iNet box is disconnected and TX is wired. Without it, active runs as dry-run. |
+| Remember last state    | off            | Restore the last known state after a restart, marked with its age.                                      |
+| Default target         | `18` °C        | Room setpoint used when a heating mode is set without one.                                              |
+| Command timeout        | `120` s        | How long to wait for the CP Plus to ask for an upload.                                                  |
 
 ### Input
 
-Any message makes the node emit the current state immediately, for polling it from a flow rather
-than waiting for a change. Nothing is ever sent to the bus.
+An empty payload, `"get"` or `{ "command": "get" }` makes the node emit the current state
+immediately, for polling it from a flow rather than waiting for a change. In active mode an
+object changes settings - see [Controlling the heater](#controlling-the-heater). Anything else is
+refused on the input with a reason, and never reaches the bus.
 
 ### Outputs
 
@@ -224,19 +238,119 @@ than waiting for a change. Nothing is ever sent to the bus.
    Values are `null` until the bus has said what they are, so "off" and "not yet known" stay
    distinguishable. That matters when a capture starts mid-conversation.
 
+   `meta` also carries `mode`, `txEnabled`, and `persistedAgeMs` - non-null while the values
+   shown are the last known from before a restart and no live data has arrived yet.
+
 2. **Events** (when enabled) — `msg.topic = "truma/event"`, one decoded event per message.
+
+3. **Commands** — `msg.topic = "truma/command"`, the life of each command sent on the input:
+   `id`, `phase`, `detail`, `counters`, and the original `requested` payload, on a message that
+   carries the properties of the message that asked. Phases run `planned` → `uploading` →
+   `awaiting-ack` → `acked` → **`confirmed`**, or end in `rejected-by-panel`, `unconfirmed`,
+   `stalled`, `failed` or `cancelled`.
 
 ### Status
 
-| Status      | Meaning                                                           |
-| ----------- | ----------------------------------------------------------------- |
-| yellow ring | Opening the port, or open but nothing decoded yet.                |
-| yellow dot  | Display frames arriving; no settings buffer seen yet.             |
-| green dot   | Settings known. The text summarises temperature, target and mode. |
-| red ring    | The port failed or the bus went silent; retrying with backoff.    |
+| Status      | Meaning                                                                                              |
+| ----------- | ---------------------------------------------------------------------------------------------------- |
+| yellow ring | Opening the port; listening for another iNet box; or the bus is quiet.                               |
+| yellow dot  | Data arriving but no settings buffer seen yet, or values are the last known.                         |
+| green dot   | Settings known. The text summarises temperature, target and mode, and names the mode if not passive. |
+| red ring    | The port failed or the bus went silent; retrying with backoff.                                       |
+| red dot     | Transmission was disabled by the guard; the text says why.                                           |
 
 If no settings ever appear, that is expected when nothing is acting as the iNet box — the
 settings simply are not on the bus to be read.
+
+## Controlling the heater
+
+To change a setting on this bus you have to _be_ the iNet box: answer the CP Plus at node
+address `0x03`, exactly as the real one does, and upload a settings buffer when asked. So the
+real iNet box has to come off the bus, permanently, and this node takes its place. There is no
+way for the two to coexist.
+
+### Modes
+
+- **passive** - reads only, through a port type with no write method. The default.
+- **dry-run** - computes every answer it would give as the iNet box, reports each one with how
+  long the decision took, and never writes. For checking wiring and timing before going live.
+- **active** - answers as the iNet box and accepts commands. Needs the confirmation setting;
+  without it the node runs as dry-run and says so. Even confirmed, the worker transmits only after
+  the collision guard has **listened for twenty seconds** - longer than the master's idle cycle -
+  and seen the data-pending poll go unanswered at least three times with nothing answering as the
+  box. It stays armed only until something suggests otherwise: an answer on one of its frames that
+  it did not send, an echo that differs from what it sent, or three missing echoes in a row. Any
+  of those disables transmission, fails the command in flight, and turns the status red; a
+  redeploy or `{ "command": "enable-tx" }` re-runs the guard.
+
+### Commands
+
+```json
+{ "targetTempRoom": 19, "heatingMode": "eco", "targetTempWater": 40 }
+{ "ac": { "mode": "cool", "fanSpeed": "low", "targetTemp": 22 } }
+```
+
+`heatingMode` is `off`, `eco`, `high` or `boost`; `targetTempWater` is `0`, `40`, `60` or `200`
+(or `off`, `eco`, `hot`, `boost`); `ac.mode` is `off`, `vent`, `cool`, `hot` or `auto`;
+`ac.fanSpeed` is `low`, `mid`, `high` or `night`. Omitted fields keep their current value. A room
+target below 5 °C or `null` switches the heating off; a mode without a target uses the default.
+Energy source and electric power are not written in this version; they pass through unchanged.
+
+The request is validated and refused with an error if anything is wrong. Nothing reaches the bus
+until it has been merged into the settings the CP Plus itself last pushed in this session - a
+write is a whole buffer, not a delta - so a command sent before any settings have been seen is
+refused too, as is one more than three minutes after the last push.
+
+### What happens on the bus
+
+A command is written as the real box writes it, byte for byte. The node raises its data-pending
+flag; the CP Plus asks for an upload; the node answers with a 38-byte settings buffer over seven
+frames. A heating change is four such uploads in the order the real box uses - energy, settings,
+settings again, air conditioning - and an air-conditioning change is the AC buffer twice. Each
+upload carries the next command counter. The CP Plus then acknowledges every counter with a
+counter-only buffer and pushes its settings; the push that carries what was sent is the
+**confirmed** phase. A push that does not match is not a verdict on its own - the CP Plus applies
+the buffers one at a time and pushes between them - so rejection is reported only when the window
+closes with every upload acknowledged and nothing ever matching.
+
+The node's own frames come back on the receive side, because LIN is a single wire. Rather than
+discard that echo, the node completes the frame from it and checks it against what it sent: that
+is the collision detector.
+
+### Hardware prerequisites, and the first steps
+
+Before active mode: the transceiver's `RX` pin wired to the host's UART TX; the serial console
+and getty off on that UART (`console=serial0` removed from the kernel command line,
+`dtoverlay=disable-bt` and `enable_uart=1` on a Pi); nothing else holding the device. The CLI runs
+the same emulation outside Node-RED for the checks that should come before a flow ever sends a
+command - every one of them with the real iNet box physically removed:
+
+```sh
+# 1. With the real box still connected: live shadow for an hour. Pass = 0 mismatched.
+npx truma-lin emulate --mode passive -s 3600
+
+# 2. Box removed, TX wired: see what would be sent, and the guard pass. Writes nothing.
+npx truma-lin emulate --mode dry-run -s 120
+
+# 3. Answer only the data-pending poll, and measure the echo. Pass = every echo verified.
+npx truma-lin emulate --mode active --i-removed-the-inetbox --duties 18 -s 120
+
+# 4. Find the master's tolerance: delay every answer, see when echoes stop being accepted.
+npx truma-lin emulate --mode active --i-removed-the-inetbox --duties 18 --delay-ms 4 -s 120
+
+# 5. All duties for an hour: presence. Pass = 0 foreign, 0 mismatch, the CP Plus back on its
+#    normal cadence.
+npx truma-lin emulate --mode active --i-removed-the-inetbox -s 3600 --capture captures/presence.lin
+
+# 6. The first write re-sends the current settings unchanged, then a real one.
+npx truma-lin emulate --mode active --i-removed-the-inetbox --noop-write -s 180
+npx truma-lin emulate --mode active --i-removed-the-inetbox -s 180 \
+  --write '{"heatingMode":"eco","targetTempRoom":19,"targetTempWater":40}'
+```
+
+Every run prints the guard's decision, each command's phases, and statistics every five seconds:
+echoes verified and mismatched, the latency from header to write and to echo, the live shadow
+comparison, and the worker's event-loop delay.
 
 ## How it works
 
@@ -586,9 +700,15 @@ npm run fixtures   # regenerate the synthetic captures in test/fixtures
 ```
 
 The protocol core lives in `src/lin/` and `src/truma/` and may not import `serialport`,
-`node:fs`, timers or `node-red`; `npm run lint` enforces that. `src/serial.ts` and `src/bus.ts`
-are the only modules that touch a device, and the serial interface has no write method — adding
-transmission later means widening it, which is a visible change rather than a one-line slip.
+`node:fs`, timers or `node-red`; `npm run lint` enforces that. `src/serial.ts` is the receive-only
+port and `src/serial-tx.ts` the one with a write method; a second lint rule allows only the iNet
+box worker (`src/worker-core.ts`, `src/worker.ts`) and the CLI's `emulate` command to import the
+latter, so everything else stays unable to transmit by construction.
+
+The responder (`src/truma/slave.ts`) is pure and is held to the real captures by
+`test/shadow.test.ts`: every capture is replayed with our code standing in for the iNet box and
+every answer compared with the real one. `test/worker-core.test.ts` drives the whole worker with
+a scripted CP Plus on fake ports whose echo can be corrupted or swallowed.
 
 ## Credits
 
