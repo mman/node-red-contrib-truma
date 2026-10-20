@@ -1,0 +1,205 @@
+# Plan: writing to the bus (emulating the iNet box)
+
+The working plan for the control phase, with its status. The design sections below are the
+plan as approved on 2026-10-19; the status section is kept current so that work can resume
+from this file alone.
+
+## Status as of 2026-10-20
+
+**Done and proven on the real bus.** The real iNet box has been unplugged, permanently, since
+2026-10-19, and this code answers as the box in its place.
+
+| Step                                         | State                                                                                           |
+| -------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| 1. Framer header hook                        | done, `src/lin/framer.ts` (`onHeader`, eager `onEvents` sink)                                   |
+| 2. Duties tables and command planning        | done, `src/truma/slave-duties.ts`, `src/truma/command.ts`                                       |
+| 3. `TrumaSlave` state machine                | done, `src/truma/slave.ts`                                                                      |
+| 4. Shadow conformance oracle                 | done, `test/shadow.test.ts` passes on all 25 real captures                                      |
+| 5. Writable port, lint rule, fakes           | done, `src/serial-tx.ts`, `test/fake-port.ts` (`FakeWritablePort`)                              |
+| 6. Worker core, scripted master, end-to-end  | done, `src/worker-core.ts`, `test/scripted-master.ts`, `test/worker-core.test.ts`               |
+| 7. Worker thread and client                  | done, `src/worker.ts`, `src/worker-client.ts` (+ `LocalWorkerClient` for tests)                 |
+| 8. CLI `emulate`                             | done, `src/cli.ts`                                                                              |
+| 9. P0–P2 on hardware                         | **done** - see "Measured on the real bus" in the README and `test/fixtures/real-emulated-*.lin` |
+| 10. Node-RED node, persistence, help, README | done, `src/index.ts`, `src/persist.ts`, `src/truma-inetbox.html`                                |
+| 11. P3 Node-RED integration on the Pi        | **not started** - Martin's call; it restarts his production Node-RED                            |
+| 11. P4 soak                                  | not started (after P3)                                                                          |
+
+Hardware results (2026-10-19): live shadow against the real box 3,357 answers compared, 0
+mismatched; guard passed with the box removed; poll-only 39/39 echoes; full duties 129/129;
+no-op write asked for and acknowledged (counters 1–4); heating eco 19 °C confirmed by the push
+and on the panel (operating 2 → 6 → 7), then off; AC vent low then off, each two `0x34` uploads
+byte-identical to the real box's. Latency header→write p99 0.9 ms, header→echo p99 16 ms, worker
+loop p99 < 2 ms. Every one of ~1,300 answers had its echo verified; zero mismatches.
+
+Facts learned on the day, already folded into code and README: the CP Plus accepts a command
+counter restarting at 1; a no-op write gets no prompt settings push, so a command whose uploads
+are all acknowledged while the last push already matches is confirmed on the acknowledgement;
+`operating_status 6` is "starting"; the identifier-poll cadence is 572 ms with or without a box
+(one per 11-slot cycle), so it is not an acceptance signal - the upload path is.
+
+### How to resume
+
+- Repo: `/Users/mman/Developer/mman/node-red-contrib-truma`, branch `main`, everything pushed.
+  `npm ci && npm run lint && npm run typecheck && npm test && npm run build` - 725 tests.
+- The Pi: `192.168.43.2`, `/dev/serial0`. The CLI build lives in `/home/mman/truma-emulate/`
+  (`dist/` rsynced from the repo, `node_modules` symlinked to `~/.node-red/node_modules` for
+  `serialport`). Redeploy with `rsync -az --delete dist/ 192.168.43.2:/home/mman/truma-emulate/dist/`.
+  Run from there: `node dist/cli.js emulate --mode active --i-removed-the-inetbox ...`. Always
+  wrap long runs in `timeout`: an orphaned reader holding the port looks exactly like a dead bus.
+- Martin's production Node-RED runs on the Pi as PID 708 and must not be touched without
+  asking. P3 means `npm install` of this package into `~/.node-red` and a restart.
+- The bus is currently without any iNet box between sessions. The CP Plus polls for one
+  indefinitely and takes it back without registration; no harm in leaving it.
+
+### Remaining, in order
+
+1. **P3** - install into Node-RED (ask first), restart, verify the node appears in passive mode,
+   then set mode `active` + confirmation in the editor. Check: redeploy twice (port re-acquired),
+   kill the worker (restarts), restart Node-RED with persistence on (state restored with age),
+   a command from a flow confirmed on output 3.
+2. **P4** - run as the permanent box for days with "Capture to" on: 0 guard trips, 0 missed
+   `0x18`, every command confirmed, flat memory, stable loop delay.
+3. Optional: `uploadSequence: minimal` experiment (single `0x32`) to learn what the extra buffers
+   are for; the `--delay-ms` sweep beyond 12 ms to find the real acceptance window; energy
+   source / electric power as writable fields (`0x36` composition is already proven).
+4. Open protocol questions (not blocking): what makes the master pause; command ids `0x0b`
+   (registration only) and `0x17`-as-cid; what the `ventOrOperating` low nibble counts; what
+   drives the `error_code` alternation during a fault.
+
+---
+
+## Context
+
+Step 1 is done: `node-red-contrib-truma` listens to the Truma LIN bus, decodes everything the
+real iNet box and the CP Plus say to each other, and has 25 byte-exact real captures. The next
+step is the one the project exists for: **changing heater settings from Node-RED**. On this bus
+the only way to write is to _be_ the iNet box - answer the CP Plus as LIN slave NAD `0x03` - so
+the real box must come off the bus and ours must take its place permanently.
+
+Decisions made by Martin (2026-10-19):
+
+- **Replace the real iNet box permanently.** Production robustness is required; SMS/app control
+  via the real box goes away and Node-RED becomes the remote control.
+- **The timing-critical slave runs in a `node:worker_threads` worker inside the npm package**,
+  owning the serial port; the node talks to it by messages. A separate daemon only if
+  measurements prove the worker cannot meet the deadline. (Measurements say it can.)
+- **First writable controls:** room setpoint + heating mode (off/eco/high/boost), water setpoint
+  (off/40/60/boost=200), and air conditioning (mode, fan, setpoint). Energy source / electric
+  power deferred (fields are seeded through unchanged).
+
+Everything stays test-first and the purity rule stands: `src/lin/**` and `src/truma/**` do no I/O,
+time enters as `tMs`, eslint enforces it.
+
+## What the captures settle (design inputs, all measured)
+
+- **Slave duties** the real box performs: answer `0x18` every poll - `FE FF×7` idle, `FF×8` when
+  an upload is pending; answer Read-by-Identifier for `17 46 00 1f` on three pages only: `0x00`
+  (broadcast) → `03 06 f2 17 46 00 1f 00`, `0x20` (addressed) → `03 04 f2 03 01 05 ff ff`, `0x22`
+  → `03 04 f2 03 07 00 ff ff`. Heartbeat `03 05 b9 00 1f 00 00 ff` → `03 02 f9 00 ff ff ff ff`.
+  `0xBB` download → ack `03 01 fb ff…`. Assign NAD → `03 01 f0 ff…` (once-ever at PR SET).
+  `0x3D` polls with nothing queued are left unanswered.
+- **Write path:** flag `0x18` = `0xFF` → CP Plus sends segmented `0xBA` → we answer on successive
+  `0x3D` polls with 7 frames (`03 10 29 fa 00 1f 00 1e`, then `03 21..26`) carrying a 38-byte
+  status buffer. A heating command is four buffers `0x36, 0x32, 0x32, 0x34`, one `0xBA` round each
+  (~2 s apart); the flag stays `0xFF` through all four; an AC command is the `0x34` buffer twice.
+  Counters step +1 per upload. After the flag drops the CP Plus pushes one counter-only `0x0D`
+  per uploaded buffer, echoing each counter, interleaved with `0x33` pushes carrying the new
+  values. That is "confirmed".
+- **Seeding:** the write form zero-fills, so every write is merged into the last from-cp-plus
+  `0x33` of this session. The box writes the AC fan as `0x70` and the setpoint as `0` for both
+  off and vent.
+- **Timing:** one frame slot every 52 ms; a slave must start within ~5 ms of the PID; the real
+  box answers inside the kernel's receive window. Measured for us: p99 0.9 ms to the write.
+- **Presence is only needed for writing.** The CP Plus keeps pushing `0x33`/clock to NAD 3 while
+  nothing is there, and polls for the box indefinitely. Settings arrive every 57–72 s at rest.
+- **Echo:** LIN is single-wire; our bytes come back on RX. The framer completes the frame from the
+  echo and the slave verifies echo == sent - the collision detector.
+- **Bus idling:** ~5–7 s on, ~10–12 s off at rest; a sequence resumes where it stopped.
+
+## The model
+
+```
+Node-RED main thread                      worker thread (owns the port)
+┌────────────────────────┐   messages    ┌──────────────────────────────────────────┐
+│ truma-inetbox node     │◄────────────►│ WorkerCore                                │
+│  input: commands       │  command /    │  LinBus(writable port) ─ framer.onHeader ─┐│
+│  out1 state, out2 events│  state /     │  TrumaSlave (pure)  ◄── decoder events    ││
+│  out3 command lifecycle │  chunk rx|tx │  guards: listen → arm → runtime trip       ││
+│  CaptureWriter, persist │  tx-state    │  port.write(prepared 9 bytes) ◄────────────┘│
+└────────────────────────┘               └──────────────────────────────────────────┘
+```
+
+Hot path, synchronous: port `data` → `framer.push` → `onHeader(id)` fires the moment `0x55` +
+valid PID is seen → `slave.onHeader` returns a prebuilt `data+checksum` → `port.write` (if TX
+enabled) → frame completes from the echo → `slave.onFrame` verifies → decoder → state. The slave
+is pure and returns notices; the worker performs I/O. Three modes: `passive` (port type has no
+`write`), `dry-run` (reports `would-tx`, never writes), `active`.
+
+## Safety gates
+
+1. **Mode** `passive` (default) | `dry-run` | `active`; `active` requires `confirmActive` in the
+   node and `--i-removed-the-inetbox` on the CLI.
+2. **Collision guard before TX**: listen 20 s (longer than the idle cycle), require ≥3 unanswered
+   `0x18` polls, zero answered `0x18`, zero NAD-03 `0x3D` frames, `inetboxPresent === false`. No
+   polls at all → keep waiting; never arm on silence.
+3. **Runtime guard:** any foreign answer, any echo mismatch, or 3 consecutive missing echoes →
+   TX disabled, command in flight failed, status red; re-arm by redeploy or `enable-tx`.
+4. **Write seed gate:** a command needs a from-cp-plus `0x33` from this session within 180 s (and
+   a `0x17` within 10 s for AC). Persisted state is never a seed.
+5. **Field rules** in `validateCommand`: room null/<5 → off; off → target 0; mode without target
+   → default (18); room 5–30 integer; water ∈ {0,40,60,200}; AC mode/fan enumerated, target
+   16–30, off/vent → fan `0x70`/setpoint 0 as the box does; energy fields seeded through.
+6. **Rate limit:** one sequence in flight, never interrupted; a newer planned command replaces
+   an older planned one.
+
+## Responder state machine (per command)
+
+```
+idle ─queueCommand─▶ validating ─ok─▶ planned (flag := FF)
+                        │reject            │ 0xBA complete
+                        ▼                  ▼
+                     rejected        uploading (buffer k, frame i/7)
+                                        │ 7 frames handed out   │ frame went stale (>1 s)
+                                        ▼                       ▼
+                                 buffer k sent            retry same buffer, new counter, max 3 → failed
+                                        │ k<N → planned (flag stays FF)
+                                        │ k==N → flag := FE ─▶ awaiting-ack
+                                               0x0D for every counter ─▶ acked
+                                                 (seed already matches ─▶ confirmed)
+                                               from-cp-plus 0x33 prefix == sent ─▶ confirmed
+                                               window (90 s) closes, all acked, never matched ─▶ rejected-by-panel
+                                               window closes otherwise ─▶ unconfirmed
+planned: no 0xBA in 30 s → stalled; 120 s → failed; no 0x18 poll for >20 s → bus-quiet
+```
+
+## Node-RED surface
+
+- Input: `{ targetTempRoom?, heatingMode?, targetTempWater?, ac?: {mode?, fanSpeed?, targetTemp?} }`;
+  empty/`"get"` = state; `{command:'enable-tx'}`. Invalid → `done(err)`, nothing queued.
+- Outputs: 1 state (+ `meta.mode`, `meta.txEnabled`, `meta.persistedAgeMs`), 2 events, 3 command
+  lifecycle `{id, phase, detail, counters, requested}` on a message carrying the input's properties.
+- Config: mode, confirmActive, persist, defaultTargetTempRoom, commandTimeoutS; hidden test knobs
+  `listenMs`, `seedMaxAgeMs`, `uploadSequence`, and the reconnect/watchdog/silence intervals.
+
+## Test strategy (all in place)
+
+- `test/shadow.test.ts`: every real capture replayed with our slave standing in for the box;
+  every answer compared byte for byte; commands queued when the real box's flag rose and the
+  full 7-frame uploads compared.
+- `test/emulated-writes.test.ts`: our own writes on the real bus, acknowledged and confirmed.
+- `test/slave.test.ts`, `test/command.test.ts`, `test/slave-duties.test.ts`: the pure core.
+- `test/worker-core.test.ts` with `test/scripted-master.ts` and `FakeWritablePort` (echo can be
+  corrupted or swallowed): guards, dry-run, full command cycle, statistics.
+- `test/node.test.ts`: the node through `LocalWorkerClient`, including a command from a flow
+  message to `confirmed`, mode gating, persistence. `test/worker.test.ts`: the real thread.
+
+## Risks → how they are detected
+
+| Risk                              | Detected by                                                                     |
+| --------------------------------- | ------------------------------------------------------------------------------- |
+| Response too late for the CP Plus | header→write/echo in `stats`; measured p99 0.9 / 16 ms; 12 ms extra still clean |
+| Echo handling wrong               | `echoMismatch`/`echoMissing` counters; corrupt-echo tests                       |
+| Counter desync                    | per-counter `0x0D` comparison; the CP Plus accepts restarts at 1 anyway         |
+| `0x34`/`0x36` seeding wrong       | shadow oracle over SMS + AC fixtures; the real writes matched byte for byte     |
+| GC pauses in the worker           | `loopDelayP99` in stats; `resourceLimits`                                       |
+| Port ownership across deploys     | client close→closed→terminate; registry; P3 redeploy test                       |

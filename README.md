@@ -807,6 +807,11 @@ The responder (`src/truma/slave.ts`) is pure and is held to the real captures by
 every answer compared with the real one. `test/worker-core.test.ts` drives the whole worker with
 a scripted CP Plus on fake ports whose echo can be corrupted or swallowed.
 
+## Where this is going
+
+The control phase's plan, with its current status and how to resume it, is in
+[`docs/PLAN.md`](docs/PLAN.md).
+
 ## Credits
 
 - The [WomoLIN project](https://github.com/muccc/WomoLIN) did the original protocol decoding and
