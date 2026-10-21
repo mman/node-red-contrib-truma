@@ -1,6 +1,6 @@
 {
   "name": "node-red-contrib-truma",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Node-RED node that observes and controls a Truma Combi heater by speaking LIN bus to the CP Plus control panel, emulating a Truma iNet box. Built for Raspberry Pi.",
   "keywords": [
     "node-red",
@@ -33,7 +33,8 @@
     "version": ">=3.0.0",
     "nodes": {
       "truma-inetbox": "dist/truma-inetbox.js",
-      "truma-homekit": "dist/truma-homekit.js"
+      "truma-homekit": "dist/truma-homekit.js",
+      "truma-victron": "dist/truma-victron.js"
     }
   },
   "scripts": {

@@ -7,6 +7,7 @@ import {
   PARENT_FOR_ROLE,
   SERVICE_FOR_ROLE,
 } from '../src/adapters/homekit.js';
+import { VICTRON_ROLES, VICTRON_SPECS, type VictronRole } from '../src/adapters/victron.js';
 
 const EXAMPLES = join(__dirname, '..', 'examples');
 const README = readFileSync(join(__dirname, '..', 'README.md'), 'utf8');
@@ -32,7 +33,10 @@ const KNOWN_TYPES = new Set([
   'change',
   'truma-inetbox',
   'truma-homekit',
+  'truma-victron',
   'homekit-service',
+  'victron-virtual-switch',
+  'victron-virtual',
 ]);
 
 describe('the example flows', () => {
@@ -113,6 +117,52 @@ describe('examples/homekit.json', () => {
   it('ships the truma node passive: going active is a decision for the owner', () => {
     expect(truma.mode).toBe('passive');
     expect(truma.confirmActive).toBe(false);
+  });
+});
+
+describe('examples/victron.json', () => {
+  const nodes = example('victron.json');
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const adapters = nodes.filter((n) => n.type === 'truma-victron');
+  const truma = nodes.find((n) => n.type === 'truma-inetbox')!;
+
+  it('has one adapter per role, each paired with a Victron node of the kind its spec names', () => {
+    expect(adapters.map((a) => a.role).sort()).toEqual([...VICTRON_ROLES].sort());
+    for (const a of adapters) {
+      const role = a.role as VictronRole;
+      const spec = VICTRON_SPECS[role];
+      const target = byId.get(a.wires![0]![0]!)!;
+      if (spec.node === 'virtual-temperature') {
+        expect(target.type, role).toBe('victron-virtual');
+        expect(target.device, role).toBe('temperature');
+        expect(target.temperature_type, role).toBe(spec.temperatureType);
+      } else {
+        expect(target.type, role).toBe('victron-virtual-switch');
+        expect(target.switch_1_type, role).toBe(spec.type);
+        if (spec.labels)
+          expect(JSON.parse(String(target.switch_1_label)), role).toEqual(spec.labels);
+        if (spec.min !== undefined) {
+          expect(target.switch_1_min, role).toBe(spec.min);
+          expect(target.switch_1_max, role).toBe(spec.max);
+          expect(target.switch_1_step, role).toBe(spec.step);
+        }
+        expect(target.switch_1_include_measurement, role).toBe(spec.measurement === true);
+        // What a person changes on the GX comes out of the switch's second output.
+        expect(target.wires![1], `${target.id} → ${a.id}`).toContain(a.id);
+      }
+    }
+  });
+
+  it('wires the truma state and commands into every adapter, and every adapter back', () => {
+    for (const a of adapters) {
+      expect(truma.wires![0], `state → ${a.id}`).toContain(a.id);
+      expect(truma.wires![2], `commands → ${a.id}`).toContain(a.id);
+      expect(a.wires![1], `${a.id} → truma`).toContain(truma.id);
+    }
+  });
+
+  it('ships the truma node passive', () => {
+    expect(truma.mode).toBe('passive');
   });
 });
 

@@ -25,9 +25,12 @@ box's place so a flow can change those settings.
 ## What
 
 One node, `truma`, plus a command-line tool, `truma-lin`, that share exactly the same decoding
-code. The node opens a serial port, decodes the bus, and emits the heater's state as it changes.
-The CLI does the same thing interactively, and additionally records raw traffic to a file so it
-can be replayed, diffed and turned into a test fixture.
+code. The node opens a serial port, decodes the bus, and emits the heater's state as it changes;
+in active mode it takes the iNet box's place and changes the settings a flow asks for. The CLI
+does the same thing interactively, and additionally records raw traffic to a file so it can be
+replayed, diffed and turned into a test fixture. Two adapter nodes, `truma homekit` and
+`truma victron`, put the heater into the Home app and onto a Victron GX display - see
+[Integrations](#integrations).
 
 Everything that interprets bytes is pure: no I/O, no timers, time passed in as an argument. That
 is enforced by a lint rule rather than left to discipline, so the same protocol core serves the
@@ -466,6 +469,34 @@ unsessioned" option lets an inject node drive an adapter for testing.
 Things to say to Siri once paired: "set the heating to 21 degrees", "turn the heating off",
 "set the hot water to 60", "turn on the air conditioner", "set the air conditioner fan to 50
 percent", "what is the water temperature".
+
+### Victron GX, through node-red-contrib-victron
+
+`examples/victron.json` puts eight controls in the GX switch pane, grouped under "Truma", and
+three temperature sensors VRM can graph. The virtual switch and virtual device nodes come typed
+and labelled; each `truma victron` node's editor shows what its partner must be, should you
+rebuild one.
+
+| Role              | Victron node                               | What it is                                                     |
+| ----------------- | ------------------------------------------ | -------------------------------------------------------------- |
+| `heater-switch`   | Virtual Switch, toggle                     | Heating on (at the last setpoint) or off                       |
+| `heater-mode`     | Virtual Switch, dropdown                   | Off, Eco, High, Boost                                          |
+| `heater-setpoint` | Virtual Switch, temperature setpoint       | 0–30 °C, below 5 is off; shows the room temperature            |
+| `water-mode`      | Virtual Switch, dropdown                   | Off, Eco, Hot, Boost                                           |
+| `ac-switch`       | Virtual Switch, toggle                     | Air conditioner on (in its last mode) or off                   |
+| `ac-mode`         | Virtual Switch, dropdown                   | Off, Vent, Cool, Hot, Auto                                     |
+| `ac-fan`          | Virtual Switch, dropdown                   | Low, Mid, High, Night - the box's auto fan cannot be asked for |
+| `ac-setpoint`     | Virtual Switch, temperature setpoint       | 16–30 °C; shows the unit's own sensor                          |
+| `temp-room`       | Virtual Device, temperature (Room)         | The room temperature                                           |
+| `temp-water`      | Virtual Device, temperature (Water heater) | The boiler temperature                                         |
+| `temp-ac`         | Virtual Device, temperature (Generic)      | The air conditioner's sensor                                   |
+
+Wire the virtual switch's **second** output - what somebody changed on the GX - into the adapter;
+the first is a passthrough. Values sent to a switch are `{ "SwitchableOutput/output_1/State": 1 }`
+and the like; the output name is a setting, for a switch with more than one. Nothing from the GX
+is acted on until the heater has reported, so whatever the virtual switches replay after a
+restart cannot write to the bus; once it has, the pane shows the heater's real values and follows
+them.
 
 ## How it works
 

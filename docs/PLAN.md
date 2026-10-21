@@ -21,8 +21,11 @@ from this file alone.
 | 8. CLI `emulate`                             | done, `src/cli.ts`                                                                              |
 | 9. P0–P2 on hardware                         | **done** - see "Measured on the real bus" in the README and `test/fixtures/real-emulated-*.lin` |
 | 10. Node-RED node, persistence, help, README | done, `src/index.ts`, `src/persist.ts`, `src/truma-inetbox.html`                                |
-| 11. P3 Node-RED integration on the Pi        | **not started** - Martin's call; it restarts his production Node-RED                            |
-| 11. P4 soak                                  | not started (after P3)                                                                          |
+| 11. Intent vocabulary, policy, control view  | done, `src/truma/intent.ts`, `policy.ts`, `control.ts`; verified on the real bus 2026-10-21     |
+| 12. HomeKit adapter                          | done, `src/adapters/homekit.ts`, `src/homekit-node.ts`, `examples/homekit.json`                 |
+| 13. Victron adapter                          | done, `src/adapters/victron.ts`, `src/victron-node.ts`, `examples/victron.json`                 |
+| 14. P3 Node-RED integration on the Pi        | **not started** - Martin's call; it restarts his production Node-RED                            |
+| 15. P4 soak                                  | not started (after P3)                                                                          |
 
 Hardware results (2026-10-19): live shadow against the real box 3,357 answers compared, 0
 mismatched; guard passed with the box removed; poll-only 39/39 echoes; full duties 129/129;
@@ -57,10 +60,39 @@ and drives the probe in `test/cli.test.ts`. It is deliberately outside the `real
 shadow corpus globs: with no box answering there is nothing to shadow, and the poll assertions
 fail on it.
 
+**The control interface (2026-10-21, evening).** Decided with Martin and built the same day: the
+node's input is now the intent vocabulary only (`{"heating":{"on":true,"target":19}}`,
+`{"water":{"mode":"hot"}}`, `{"ac":{...}}`; the planner's field names are gone from the input,
+the node being unpublished); heating and air conditioning are kept mutually exclusive by a policy
+in the worker, in front of the planner, with every AC mode counting and water independent; the
+state carries `control`, a flat view with `active` derived from the signals the captures vouch
+for (`cpPlusDisplayStatus 0xf0` for the room, `heatingStatus 0x11/0x31` for the boiler, the
+panel's status byte 0x05 holding a fault while the code alternates); output 3 carries the intent,
+what is actually written, and a verdict. Fan-only ventilation stays read-only: no capture shows
+a writable field for it.
+
+Verified on the real bus with the CLI, five writes, every one confirmed by the CP Plus with every
+echo verified: heating on (eco 19); AC vent over it → the planner reported "also heating off",
+four buffers, room off on the panel; heating on over the vent → "also air conditioning off";
+water eco with heating left at eco 19 and the AC off; then everything off. The captures are on
+the Pi as `~/truma-emulate/verify-{1..5}-*.lin`.
+
+Two adapter nodes, one per role, both on a shared pure core (`src/adapters/core.ts`) that shows
+a change as done at once and takes it back on a refusal or when no verdict comes. HomeKit: a Room
+Thermostat with a linked Fan for the heating level, a Water Thermostat with a linked Switch for
+boost, an AC HeaterCooler with a linked Fan for ventilation, and three TemperatureSensors; the
+Characteristic Properties JSON is served to the editor and held to the README and the example by
+a test. Victron: toggle, dropdown and temperature-setpoint virtual switches and three virtual
+temperature sensors, with the GX ignored until the heater has reported. Neither has been run
+against a real Home app or GX yet - that is P3's manual checklist.
+
 ### How to resume
 
-- Repo: `/Users/mman/Developer/mman/node-red-contrib-truma`, branch `main`, everything pushed.
-  `npm ci && npm run lint && npm run typecheck && npm test && npm run build` - 728 tests.
+- Repo: `/Users/mman/Developer/mman/node-red-contrib-truma`, branch `main`; `git status -sb`
+  says what is pushed.
+  `npm ci && npm run lint && npm run typecheck && npm test && npm run build` - 875 tests.
+  Version 0.2.0; three nodes registered in `package.json` (`truma-inetbox`, `truma-homekit`,
+  `truma-victron`), the editor files copied from `src/*.html` by the build.
 - The Pi: `192.168.43.2`, `/dev/serial0`. The CLI build lives in `/home/mman/truma-emulate/`
   (`dist/` rsynced from the repo, `node_modules` symlinked to `~/.node-red/node_modules` for
   `serialport`). Redeploy with `rsync -az --delete dist/ 192.168.43.2:/home/mman/truma-emulate/dist/`.
@@ -76,7 +108,17 @@ fail on it.
 1. **P3** - install into Node-RED (ask first), restart, verify the node appears in passive mode,
    then set mode `active` + confirmation in the editor. Check: redeploy twice (port re-acquired),
    kill the worker (restarts), restart Node-RED with persistence on (state restored with age),
-   a command from a flow confirmed on output 3.
+   a command from a flow confirmed on output 3. Then import `examples/homekit.json` (set the
+   bridge, `17ca444f2390bfbd` here) and `examples/victron.json`, and walk the manual checklist:
+   Home app shows three thermostat-style tiles and three sensors; room Thermostat Heat 21 → panel
+   eco 21 and the AC tile goes Off; room fan to boost → panel boost; water Heat 40 → eco, Boost
+   switch → 200; AC Active + Cool 22 + 50 % → panel cool/low and the room Thermostat flips Off;
+   AC fan alone → vent; a bus pause → sensors inactive. Siri: "set the heating to 21 degrees",
+   "turn on the heating fan", "turn off the air conditioner", "what is the water temperature".
+   GX: the switch pane shows the heater's values, not stale ones, once Node-RED has heard the
+   bus; a toggle on the GX → panel; a GX restart writes nothing to the bus. Open points to settle
+   there: whether the Fan's 33/67/100 % reads well in Home, and whether `{"RotationSpeed":{...}}`
+   alone adds the slider or `true` is needed too.
 2. **P4** - run as the permanent box for days with "Capture to" on: 0 guard trips, 0 missed
    `0x18`, every command confirmed, flat memory, stable loop delay.
 3. Optional: `uploadSequence: minimal` experiment (single `0x32`) to learn what the extra buffers

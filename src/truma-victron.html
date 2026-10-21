@@ -1,0 +1,149 @@
+<script type="text/javascript">
+  RED.nodes.registerType('truma-victron', {
+    category: 'Truma',
+    color: '#e8a33d',
+    defaults: {
+      name: { value: '' },
+      role: { value: 'heater-switch', required: true },
+      output: { value: 'output_1' },
+      temperaturePath: { value: 'Temperature' },
+      revertAfterMs: { value: 240000, validate: RED.validators.number() },
+    },
+    inputs: 1,
+    outputs: 2,
+    inputLabels: 'truma state + commands, changes from the GX',
+    outputLabels: ['to the virtual switch', 'to the truma node'],
+    icon: 'bridge.svg',
+    paletteLabel: 'truma victron',
+    label: function () {
+      return this.name || 'victron ' + (this.role || '');
+    },
+    oneditprepare: function () {
+      const roles = [
+        ['heater-switch', 'Heater — toggle on/off'],
+        ['heater-mode', 'Heater — dropdown Off/Eco/High/Boost'],
+        ['heater-setpoint', 'Heater — temperature setpoint 0–30 °C (0 = off)'],
+        ['water-mode', 'Water — dropdown Off/Eco/Hot/Boost'],
+        ['ac-switch', 'AC — toggle on/off'],
+        ['ac-mode', 'AC — dropdown Off/Vent/Cool/Hot/Auto'],
+        ['ac-fan', 'AC — dropdown Low/Mid/High/Night'],
+        ['ac-setpoint', 'AC — temperature setpoint 16–30 °C'],
+        ['temp-room', 'Temperature sensor — room'],
+        ['temp-water', 'Temperature sensor — water heater'],
+        ['temp-ac', 'Temperature sensor — air conditioner'],
+      ];
+      const select = $('#node-input-role');
+      for (const [value, label] of roles) select.append($('<option>').val(value).text(label));
+      select.val(this.role || 'heater-switch');
+      const types = { 1: 'Toggle', 3: 'Temperature setpoint', 6: 'Dropdown' };
+      const temps = { 2: 'Generic', 3: 'Room', 5: 'Water heater' };
+      const show = () => {
+        const role = select.val();
+        const sensor = role.startsWith('temp-');
+        $('#truma-victron-output-row').toggle(!sensor);
+        $('#truma-victron-path-row').toggle(sensor);
+        $.getJSON('truma-victron/roles', (list) => {
+          const s = list.find((e) => e.role === role);
+          if (!s) return;
+          const lines = [];
+          if (s.node === 'virtual-temperature') {
+            lines.push('Virtual Device node, device type "temperature"');
+            lines.push('Temperature type: ' + temps[s.temperatureType]);
+          } else {
+            lines.push('Virtual Switch node, output type: ' + types[s.type]);
+            if (s.labels) lines.push('Options, in this order: ' + s.labels.join(', '));
+            if (s.min !== undefined)
+              lines.push('Min ' + s.min + ', max ' + s.max + ', step ' + s.step);
+            if (s.measurement) lines.push('Tick "include measurement" to show the temperature');
+          }
+          $('#truma-victron-spec').html(lines.map((l) => '<div>' + l + '</div>').join(''));
+        });
+      };
+      select.on('change', show);
+      show();
+    },
+  });
+</script>
+
+<script type="text/html" data-template-name="truma-victron">
+  <div class="form-row">
+    <label for="node-input-name"><i class="fa fa-tag"></i> Name</label>
+    <input type="text" id="node-input-name" placeholder="Name" />
+  </div>
+  <div class="form-row">
+    <label for="node-input-role"><i class="fa fa-toggle-on"></i> Role</label>
+    <select id="node-input-role" style="width: 70%"></select>
+  </div>
+  <div class="form-row">
+    <label style="width: auto"><i class="fa fa-cog"></i> Victron node to create</label>
+    <div id="truma-victron-spec" style="color: #888; margin-left: 20px"></div>
+  </div>
+  <div class="form-row" id="truma-victron-output-row">
+    <label for="node-input-output"><i class="fa fa-plug"></i> Output</label>
+    <input type="text" id="node-input-output" style="width: 120px" />
+    <span style="margin-left: 8px; color: #888">the switchable output on the virtual switch</span>
+  </div>
+  <div class="form-row" id="truma-victron-path-row">
+    <label for="node-input-temperaturePath"><i class="fa fa-thermometer-half"></i> Path</label>
+    <input type="text" id="node-input-temperaturePath" style="width: 160px" />
+    <span style="margin-left: 8px; color: #888">on the virtual temperature sensor</span>
+  </div>
+  <div class="form-row">
+    <label for="node-input-revertAfterMs"><i class="fa fa-undo"></i> Revert after</label>
+    <input type="text" id="node-input-revertAfterMs" style="width: 90px" />
+    <span style="margin-left: 8px; color: #888"
+      >ms without a verdict before a change is taken back</span
+    >
+  </div>
+</script>
+
+<script type="text/html" data-help-name="truma-victron">
+  <p>
+    One switch or sensor on a Victron GX, for <code>node-red-contrib-victron</code>'s virtual
+    devices. Eleven roles, one node each, each paired with one Virtual Switch or Virtual Device node
+    created on the Victron side.
+  </p>
+
+  <h3>Wiring</h3>
+  <p>
+    Into this node's input: the <b>truma</b> node's state output (1) and command output (3), and the
+    virtual switch's <b>second</b> output (what somebody changed on the GX). Output 1 goes to the
+    virtual switch's input; output 2 goes to the truma node's input.
+  </p>
+
+  <h3>Roles, and the Victron node each wants</h3>
+  <dl class="message-properties">
+    <dt>heater-switch <span class="property-type">Toggle</span></dt>
+    <dd>Heating on or off. On returns to the last setpoint.</dd>
+    <dt>heater-mode <span class="property-type">Dropdown: Off, Eco, High, Boost</span></dt>
+    <dd>The heating level.</dd>
+    <dt>heater-setpoint <span class="property-type">Temperature setpoint 0–30, step 1</span></dt>
+    <dd>
+      The room setpoint; below 5 is off. Tick "include measurement" and the room temperature shows
+      on the control.
+    </dd>
+    <dt>water-mode <span class="property-type">Dropdown: Off, Eco, Hot, Boost</span></dt>
+    <dd>The water level.</dd>
+    <dt>ac-switch <span class="property-type">Toggle</span></dt>
+    <dd>Air conditioner on, in its last mode, or off.</dd>
+    <dt>ac-mode <span class="property-type">Dropdown: Off, Vent, Cool, Hot, Auto</span></dt>
+    <dd>The mode.</dd>
+    <dt>ac-fan <span class="property-type">Dropdown: Low, Mid, High, Night</span></dt>
+    <dd>The fan speed; while the unit is off it is remembered for when it starts.</dd>
+    <dt>ac-setpoint <span class="property-type">Temperature setpoint 16–30, step 1</span></dt>
+    <dd>The setpoint, with the unit's own sensor shown on the control.</dd>
+    <dt>
+      temp-room, temp-water, temp-ac <span class="property-type">Virtual Device, temperature</span>
+    </dt>
+    <dd>Temperature types Room, Water heater and Generic; VRM graphs them.</dd>
+  </dl>
+
+  <h3>Behaviour</h3>
+  <p>
+    A change on the GX is shown as done at once and sent to the heater as an intent; if the CP Plus
+    refuses, or nothing comes back within the revert time, the real value is pushed back and the
+    node warns. Heating and air conditioning switch each other off through the truma node's policy,
+    and the switches follow. Nothing from the GX is acted on until the heater has reported, so
+    values the GX replays after a restart cannot write to the bus.
+  </p>
+</script>
