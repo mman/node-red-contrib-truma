@@ -374,6 +374,29 @@ describe('probe', () => {
     expect(io.stderr).not.toContain('A real iNet box is answering');
   });
 
+  /**
+   * The same thing again, but on the bytes the real bus actually sent on
+   * 2026-10-21 with no box fitted - the traffic that exposed the bug. The
+   * hand-built case above can only prove the logic; this proves the logic
+   * matches the bus.
+   */
+  it('reports no iNet box on real box-less traffic', async () => {
+    usePorts({ fixture: 'bus-nobox-idle', chunking: 'as-recorded', intervalMs: 0 });
+    const io = capture();
+    expect(await runCli(['probe', '-p', '/dev/fake', '--seconds', '0.2', '--json'], io)).toBe(0);
+    const report = JSON.parse(io.stdout) as {
+      inetboxPresent: boolean;
+      somethingIsAnswering: boolean;
+      ids: string[];
+    };
+    expect(report.inetboxPresent).toBe(false);
+    // The point of the fixture: other slaves do answer 0x3D, and the poll is
+    // there to go unanswered. Without both, it would prove nothing.
+    expect(report.somethingIsAnswering).toBe(true);
+    expect(report.ids).toContain('0x18');
+    expect(report.ids).toContain('0x3d');
+  });
+
   it('reports no iNet box in --json too, while still seeing the other answers', async () => {
     usePorts({ bytes: noInetboxFrames(), chunking: 8, intervalMs: 0 });
     const io = capture();

@@ -224,6 +224,13 @@ function verdict(observed: Observed[], modelled: boolean) {
   return v;
 }
 
+/**
+ * The `real-` prefix means more than "recorded from the real bus": every
+ * capture here must have had something answering as the box, real or ours,
+ * because that is what there is to compare against. A recording of a bus with
+ * no box on it has nothing to shadow and is named differently
+ * (`bus-nobox-idle.lin`), or the poll assertions below fail on it.
+ */
 const REAL = readdirSync(join(__dirname, 'fixtures'))
   .filter((f) => f.startsWith('real-') && f.endsWith('.lin'))
   .sort();

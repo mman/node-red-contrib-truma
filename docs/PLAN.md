@@ -4,7 +4,7 @@ The working plan for the control phase, with its status. The design sections bel
 plan as approved on 2026-10-19; the status section is kept current so that work can resume
 from this file alone.
 
-## Status as of 2026-10-20
+## Status as of 2026-10-21
 
 **Done and proven on the real bus.** The real iNet box has been unplugged, permanently, since
 2026-10-19, and this code answers as the box in its place.
@@ -37,10 +37,30 @@ are all acknowledged while the last push already matches is confirmed on the ack
 `operating_status 6` is "starting"; the identifier-poll cadence is 572 ms with or without a box
 (one per 11-slot cycle), so it is not an acceptance signal - the upload path is.
 
+**The permanent install is in (2026-10-21)** and P2 was re-verified on it, so the writes above are
+not a bench result: the wiring they ran through is the wiring that stays. The bus probes healthy -
+206 frames, 0.00% checksum errors, all seven ids, 51.3 ms median gap, and the documented 10-12 s
+master rest. Heating was set to eco 23 °C and confirmed on the panel by Martin, then off with the
+heater stopping; 291 and 257 answers sent, every echo verified, 0 mismatched, 0 missing, 0 foreign,
+4 uploads each, confirmed on counters 1-4 both times. Latency header→write p99 0.75 ms, worker loop
+p99 1.6 ms. Recorded in `captures/write-heating-eco-23.lin` and `-off.lin`, kept local and not
+promoted to fixtures: `real-emulated-write-eco-19.lin` and `-write-off.lin` already assert the same
+upload sequence, so a second pair would only restate it.
+
+Fixed the same day: `probe` counted every `0x3D` answer as a real iNet box, so on this box-less bus
+it reported one and warned against transmitting while the guard correctly went ahead - the one
+output that would talk you out of a safe write. It now uses the guard's two signals, an answer on
+`0x18` or a `0x3D` answer carrying NAD `0x03`. Measured with nothing of ours transmitting, `0x3D`
+is answered under NAD `0x01` and `0x02` - the Combi and the panel speaking for themselves. That
+recording is committed as `test/fixtures/bus-nobox-idle.lin`, the first of a bus with no box on it,
+and drives the probe in `test/cli.test.ts`. It is deliberately outside the `real-` prefix the
+shadow corpus globs: with no box answering there is nothing to shadow, and the poll assertions
+fail on it.
+
 ### How to resume
 
 - Repo: `/Users/mman/Developer/mman/node-red-contrib-truma`, branch `main`, everything pushed.
-  `npm ci && npm run lint && npm run typecheck && npm test && npm run build` - 725 tests.
+  `npm ci && npm run lint && npm run typecheck && npm test && npm run build` - 728 tests.
 - The Pi: `192.168.43.2`, `/dev/serial0`. The CLI build lives in `/home/mman/truma-emulate/`
   (`dist/` rsynced from the repo, `node_modules` symlinked to `~/.node-red/node_modules` for
   `serialport`). Redeploy with `rsync -az --delete dist/ 192.168.43.2:/home/mman/truma-emulate/dist/`.
