@@ -473,30 +473,34 @@ percent", "what is the water temperature".
 ### Victron GX, through node-red-contrib-victron
 
 `examples/victron.json` puts eight controls in the GX switch pane, grouped under "Truma", and
-three temperature sensors VRM can graph. The virtual switch and virtual device nodes come typed
-and labelled; each `truma victron` node's editor shows what its partner must be, should you
-rebuild one.
+three temperature sensors VRM can graph. The levels are **stepped switches** - an on/off with a
+row of segments beside it - so off is the switch itself and the segments are the levels, and
+tapping a segment while off switches on at that level. The GX numbers the segments from 1 and
+shows no labels, so each switch's name carries its legend. The virtual switch and virtual device
+nodes come typed and named; each `truma victron` node's editor shows what its partner must be,
+should you rebuild one.
 
-| Role              | Victron node                               | What it is                                                     |
-| ----------------- | ------------------------------------------ | -------------------------------------------------------------- |
-| `heater-switch`   | Virtual Switch, toggle                     | Heating on (at the last setpoint) or off                       |
-| `heater-mode`     | Virtual Switch, dropdown                   | Off, Eco, High, Boost                                          |
-| `heater-setpoint` | Virtual Switch, temperature setpoint       | 0–30 °C, below 5 is off; shows the room temperature            |
-| `water-mode`      | Virtual Switch, dropdown                   | Off, Eco, Hot, Boost                                           |
-| `ac-switch`       | Virtual Switch, toggle                     | Air conditioner on (in its last mode) or off                   |
-| `ac-mode`         | Virtual Switch, dropdown                   | Off, Vent, Cool, Hot, Auto                                     |
-| `ac-fan`          | Virtual Switch, dropdown                   | Low, Mid, High, Night - the box's auto fan cannot be asked for |
-| `ac-setpoint`     | Virtual Switch, temperature setpoint       | 16–30 °C; shows the unit's own sensor                          |
-| `temp-room`       | Virtual Device, temperature (Room)         | The room temperature                                           |
-| `temp-water`      | Virtual Device, temperature (Water heater) | The boiler temperature                                         |
-| `temp-ac`         | Virtual Device, temperature (Generic)      | The air conditioner's sensor                                   |
+| Role              | Victron node                               | What it is                                                                     |
+| ----------------- | ------------------------------------------ | ------------------------------------------------------------------------------ |
+| `heater-switch`   | Virtual Switch, toggle                     | Heating on (at the last setpoint) or off                                       |
+| `heater-mode`     | Virtual Switch, stepped, 3 steps           | off \| 1 Eco · 2 High · 3 Boost                                                |
+| `heater-setpoint` | Virtual Switch, temperature setpoint       | 0–30 °C, below 5 is off; shows the room temperature                            |
+| `water-mode`      | Virtual Switch, stepped, 3 steps           | off \| 1 Eco · 2 Hot · 3 Boost                                                 |
+| `ac-switch`       | Virtual Switch, toggle                     | Air conditioner on (in its last mode) or off                                   |
+| `ac-mode`         | Virtual Switch, stepped, 4 steps           | off \| 1 Vent · 2 Cool · 3 Hot · 4 Auto                                        |
+| `ac-fan`          | Virtual Switch, stepped, 4 steps           | off \| 1 Low · 2 Mid · 3 High · 4 Night; on its own, ventilation at that speed |
+| `ac-setpoint`     | Virtual Switch, temperature setpoint       | 16–30 °C; shows the unit's own sensor                                          |
+| `temp-room`       | Virtual Device, temperature (Room)         | The room temperature                                                           |
+| `temp-water`      | Virtual Device, temperature (Water heater) | The boiler temperature                                                         |
+| `temp-ac`         | Virtual Device, temperature (Generic)      | The air conditioner's sensor                                                   |
 
-Wire the virtual switch's **second** output - what somebody changed on the GX - into the adapter;
-the first is a passthrough. Values sent to a switch are `{ "SwitchableOutput/output_1/State": 1 }`
-and the like; the output name is a setting, for a switch with more than one. Nothing from the GX
-is acted on until the heater has reported, so whatever the virtual switches replay after a
-restart cannot write to the bus; once it has, the pane shows the heater's real values and follows
-them.
+The box's auto fan is not on the fan switch: it is a code this node cannot ask for. Wire the
+virtual switch's outputs after the first - what somebody changed on the GX; the second carries
+the on/off, a stepped switch's third the segment - into the adapter. Values sent to a switch are
+`{ "SwitchableOutput/output_1/State": 1 }` and the like; the output name is a setting, for a
+switch with more than one. Nothing from the GX is acted on until the heater has reported, so
+whatever the virtual switches replay after a restart cannot write to the bus; once it has, the
+pane shows the heater's real values and follows them.
 
 ## How it works
 

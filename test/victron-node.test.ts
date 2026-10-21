@@ -154,7 +154,8 @@ describe('describeOut', () => {
   it('summarises in a few words', () => {
     expect(describeOut('heater-switch', null)).toContain('waiting');
     expect(describeOut('heater-switch', { [`${P}State`]: 1 })).toBe('on');
-    expect(describeOut('heater-mode', { [`${P}Dimming`]: 3 })).toBe('Boost');
+    expect(describeOut('heater-mode', { [`${P}State`]: 1, [`${P}Dimming`]: 3 })).toBe('Boost');
+    expect(describeOut('heater-mode', { [`${P}State`]: 0, [`${P}Dimming`]: 1 })).toBe('off (Eco)');
     expect(describeOut('heater-setpoint', { [`${P}Dimming`]: 0, [`${P}Measurement`]: 19.4 })).toBe(
       'off · 19.4°C',
     );

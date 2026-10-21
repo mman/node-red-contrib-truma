@@ -80,7 +80,10 @@ export function describeOut(role: VictronRole, out: OutValues | null): string {
     return t === undefined ? 'no reading' : `${t}°C`;
   }
   if (spec.type === 1) return value('/State') ? 'on' : 'off';
-  if (spec.type === 6) return `${spec.labels?.[value('/Dimming') as number] ?? '?'}${shown}`;
+  if (spec.type === 4) {
+    const segment = spec.steps?.[(value('/Dimming') as number) - 1] ?? '?';
+    return value('/State') ? segment : `off (${segment})`;
+  }
   const setpoint = value('/Dimming');
   return `${role === 'heater-setpoint' && setpoint === 0 ? 'off' : `${setpoint}°C`}${shown}`;
 }

@@ -82,9 +82,10 @@ a change as done at once and takes it back on a refusal or when no verdict comes
 Thermostat with a linked Fan for the heating level, a Water Thermostat with a linked Switch for
 boost, an AC HeaterCooler with a linked Fan for ventilation, and three TemperatureSensors; the
 Characteristic Properties JSON is served to the editor and held to the README and the example by
-a test. Victron: toggle, dropdown and temperature-setpoint virtual switches and three virtual
-temperature sensors, with the GX ignored until the heater has reported. Neither has been run
-against a real Home app or GX yet - that is P3's manual checklist.
+a test. Victron: toggle, stepped (Martin's choice over dropdowns: an on/off with segments, which
+the GX numbers from 1 and never labels, so the name carries the legend) and temperature-setpoint
+virtual switches and three virtual temperature sensors, with the GX ignored until the heater has
+reported. Neither has been run against a real Home app or GX yet - that is P3's manual checklist.
 
 ### How to resume
 

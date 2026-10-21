@@ -3,23 +3,29 @@
  * switches and virtual temperature sensors.
  *
  * Venus OS 3.80's switch pane shows whatever Node-RED publishes as a
- * `com.victronenergy.switch` service: a toggle, a dropdown with labels, a
- * temperature setpoint slider that can display a measurement beside it. The
- * heater becomes a row of those, one per role, each its own virtual-switch
- * node on the Victron side and its own adapter node on this side:
+ * `com.victronenergy.switch` service: a toggle, a stepped switch - an on/off
+ * control with a row of segments beside it - and a temperature setpoint
+ * slider that can display a measurement. The heater becomes a row of those,
+ * one per role, each its own virtual-switch node on the Victron side and its
+ * own adapter node on this side:
  *
- *   heater   toggle on/off · dropdown Off/Eco/High/Boost · setpoint 0-30 °C
- *            with the room temperature shown on it
- *   water    dropdown Off/Eco/Hot/Boost, with the boiler temperature
- *   ac       toggle · dropdown Off/Vent/Cool/Hot/Auto · dropdown for the fan ·
+ *   heater   toggle on/off · segments Eco/High/Boost · setpoint 0-30 °C with
+ *            the room temperature shown on it
+ *   water    segments Eco/Hot/Boost, with off on the control's own switch
+ *   ac       toggle · segments Vent/Cool/Hot/Auto · segments for the fan ·
  *            setpoint 16-30 °C with the unit's own sensor shown on it
  *   temps    three virtual temperature sensors, so VRM graphs them
  *
- * Messages to a virtual-switch node are `{ "<path>": value }` with the
- * path relative to the service, e.g. `SwitchableOutput/output_1/State`.
- * What a person does on the GX display comes out of that node's second
- * output as `{ payload, source_path: "/SwitchableOutput/output_1/Dimming" }`.
- * A setpoint of 0 on the heater slider means off, as asked for.
+ * A stepped switch's segments are numbered, not labelled - the GX draws
+ * `Dimming` 1 to `DimmingMax`, and the on/off is `State` - so each one's name
+ * carries its legend. Tapping a segment while the control is off switches
+ * the appliance on at that level, which is what a person tapping it means.
+ *
+ * Messages to a virtual-switch node are `{ "<path>": value }` with the path
+ * relative to the service, e.g. `SwitchableOutput/output_1/State`. What a
+ * person does on the GX comes out of that node's later outputs as
+ * `{ payload, source_path: "/SwitchableOutput/output_1/Dimming" }`. A
+ * setpoint of 0 on the heater slider means off, as asked for.
  *
  * Pure: control in, paths and values out, and back.
  */
@@ -49,7 +55,7 @@ export function isVictronRole(v: unknown): v is VictronRole {
 }
 
 /** Victron's `/Settings/Type` values for the switch types used here. */
-export const SWITCH_TYPE = { toggle: 1, temperatureSetpoint: 3, dropdown: 6 } as const;
+export const SWITCH_TYPE = { toggle: 1, temperatureSetpoint: 3, stepped: 4 } as const;
 /** `/TemperatureType` on a virtual temperature sensor. */
 export const TEMPERATURE_TYPE = { generic: 2, room: 3, waterHeater: 5 } as const;
 
@@ -57,7 +63,8 @@ export const TEMPERATURE_TYPE = { generic: 2, room: 3, waterHeater: 5 } as const
 export interface VictronSpec {
   node: 'virtual-switch' | 'virtual-temperature';
   type?: (typeof SWITCH_TYPE)[keyof typeof SWITCH_TYPE];
-  labels?: readonly string[];
+  /** The segments of a stepped switch, first to last; the GX numbers them from 1. */
+  steps?: readonly string[];
   min?: number;
   max?: number;
   step?: number;
@@ -66,9 +73,10 @@ export interface VictronSpec {
   temperatureType?: (typeof TEMPERATURE_TYPE)[keyof typeof TEMPERATURE_TYPE];
 }
 
-const HEATING_MODES: readonly HeatingModeLabel[] = ['off', 'eco', 'high', 'boost'];
-const WATER_MODES: readonly WaterLabel[] = ['off', 'eco', 'hot', 'boost'];
-const AC_MODES: readonly AcModeLabel[] = ['off', 'vent', 'cool', 'hot', 'auto'];
+/** The levels behind the segments; off is the control's own switch. */
+const HEATING_LEVELS: readonly Exclude<HeatingModeLabel, 'off'>[] = ['eco', 'high', 'boost'];
+const WATER_LEVELS: readonly Exclude<WaterLabel, 'off'>[] = ['eco', 'hot', 'boost'];
+const AC_MODE_LEVELS: readonly Exclude<AcModeLabel, 'off'>[] = ['vent', 'cool', 'hot', 'auto'];
 // No "auto" here: the real box's auto fan is a code this node cannot ask
 // for, so offering it would be offering a choice that is never honoured.
 const AC_FANS: readonly AcFanLabel[] = ['low', 'mid', 'high', 'night'];
@@ -78,8 +86,8 @@ export const VICTRON_SPECS: Readonly<Record<VictronRole, VictronSpec>> = {
   'heater-switch': { node: 'virtual-switch', type: SWITCH_TYPE.toggle },
   'heater-mode': {
     node: 'virtual-switch',
-    type: SWITCH_TYPE.dropdown,
-    labels: HEATING_MODES.map(cap),
+    type: SWITCH_TYPE.stepped,
+    steps: HEATING_LEVELS.map(cap),
   },
   'heater-setpoint': {
     node: 'virtual-switch',
@@ -89,14 +97,10 @@ export const VICTRON_SPECS: Readonly<Record<VictronRole, VictronSpec>> = {
     step: 1,
     measurement: true,
   },
-  'water-mode': {
-    node: 'virtual-switch',
-    type: SWITCH_TYPE.dropdown,
-    labels: WATER_MODES.map(cap),
-  },
+  'water-mode': { node: 'virtual-switch', type: SWITCH_TYPE.stepped, steps: WATER_LEVELS.map(cap) },
   'ac-switch': { node: 'virtual-switch', type: SWITCH_TYPE.toggle },
-  'ac-mode': { node: 'virtual-switch', type: SWITCH_TYPE.dropdown, labels: AC_MODES.map(cap) },
-  'ac-fan': { node: 'virtual-switch', type: SWITCH_TYPE.dropdown, labels: AC_FANS.map(cap) },
+  'ac-mode': { node: 'virtual-switch', type: SWITCH_TYPE.stepped, steps: AC_MODE_LEVELS.map(cap) },
+  'ac-fan': { node: 'virtual-switch', type: SWITCH_TYPE.stepped, steps: AC_FANS.map(cap) },
   'ac-setpoint': {
     node: 'virtual-switch',
     type: SWITCH_TYPE.temperatureSetpoint,
@@ -110,6 +114,11 @@ export const VICTRON_SPECS: Readonly<Record<VictronRole, VictronSpec>> = {
   'temp-ac': { node: 'virtual-temperature', temperatureType: TEMPERATURE_TYPE.generic },
 };
 
+/** The legend for a stepped switch's name, e.g. "1 Eco · 2 High · 3 Boost". */
+export function stepLegend(steps: readonly string[]): string {
+  return steps.map((s, i) => `${i + 1} ${s}`).join(' · ');
+}
+
 export interface VictronOptions {
   /** The switchable output on the virtual switch, `output_1` unless renamed. */
   output: string;
@@ -121,12 +130,23 @@ export interface VictronMemory {
   /** The room setpoint to come back to when the heater is switched on. */
   roomTarget: number | null;
   acTarget: number | null;
+  /** The level each stepped switch keeps showing while its appliance is off. */
+  heatingLevel: Exclude<HeatingModeLabel, 'off'>;
+  waterLevel: Exclude<WaterLabel, 'off'>;
+  acMode: Exclude<AcModeLabel, 'off'>;
   /** The fan the unit last ran at; while off, frame 0x17 says `low` regardless. */
   acFan: AcFanLabel;
 }
 
 export function initialMemory(): VictronMemory {
-  return { roomTarget: null, acTarget: null, acFan: 'low' };
+  return {
+    roomTarget: null,
+    acTarget: null,
+    heatingLevel: 'eco',
+    waterLevel: 'hot',
+    acMode: 'auto',
+    acFan: 'low',
+  };
 }
 
 /** What the virtual-switch node emits when somebody changes a value on the GX. */
@@ -150,6 +170,9 @@ function learn(control: TrumaControl, memory: VictronMemory): VictronMemory {
   const m = { ...memory };
   if (control.heating.target !== null) m.roomTarget = control.heating.target;
   if (control.ac.target !== null) m.acTarget = control.ac.target;
+  if (control.heating.mode && control.heating.mode !== 'off') m.heatingLevel = control.heating.mode;
+  if (control.water.mode && control.water.mode !== 'off') m.waterLevel = control.water.mode;
+  if (control.ac.mode && control.ac.mode !== 'off') m.acMode = control.ac.mode;
   if (control.ac.on && control.ac.fan && (AC_FANS as readonly string[]).includes(control.ac.fan))
     m.acFan = control.ac.fan as AcFanLabel;
   return m;
@@ -170,6 +193,11 @@ export function toDbus(
   const dimming = (v: number) => {
     out[`${prefix}Dimming`] = v;
   };
+  /** A stepped switch: the on/off, and the segment (1-based) of the level. */
+  const stepped = <T extends string>(on: boolean | null, levels: readonly T[], level: T) => {
+    state(on);
+    dimming(levels.indexOf(level) + 1);
+  };
   const measurement = (v: number | null) => {
     if (v !== null) out[`${prefix}Measurement`] = round1(v);
   };
@@ -182,23 +210,27 @@ export function toDbus(
       state(control.heating.on);
       break;
     case 'heater-mode':
-      dimming(Math.max(0, HEATING_MODES.indexOf(control.heating.mode ?? 'off')));
+      stepped(control.heating.on, HEATING_LEVELS, m.heatingLevel);
       break;
     case 'heater-setpoint':
       dimming(control.heating.on ? Math.round(control.heating.target ?? 0) : 0);
       measurement(control.heating.current);
       break;
     case 'water-mode':
-      dimming(Math.max(0, WATER_MODES.indexOf(control.water.mode ?? 'off')));
+      stepped(
+        control.water.mode !== null && control.water.mode !== 'off',
+        WATER_LEVELS,
+        m.waterLevel,
+      );
       break;
     case 'ac-switch':
       state(control.ac.on);
       break;
     case 'ac-mode':
-      dimming(Math.max(0, AC_MODES.indexOf(control.ac.mode ?? 'off')));
+      stepped(control.ac.on, AC_MODE_LEVELS, m.acMode);
       break;
     case 'ac-fan':
-      dimming(AC_FANS.indexOf(m.acFan));
+      stepped(control.ac.on, AC_FANS, m.acFan);
       break;
     case 'ac-setpoint':
       dimming(Math.round(control.ac.target ?? m.acTarget ?? 22));
@@ -231,26 +263,29 @@ export function fromDbus(
   const isDimming = path.endsWith('/Dimming');
   if (value === null || (!isState && !isDimming)) return { intent: null, memory: m };
   const index = Math.round(value);
+  /** The level behind a tapped segment, or null for a number the switch has no segment for. */
+  const level = <T>(levels: readonly T[]): T | null => levels[index - 1] ?? null;
+  const heatingOn = (mode?: Exclude<HeatingModeLabel, 'off'>): Intent => ({
+    heating: {
+      ...(mode ? { mode } : { on: true }),
+      ...(m.roomTarget === null ? {} : { target: m.roomTarget }),
+    },
+  });
 
   switch (role) {
     case 'heater-switch':
       if (!isState) return { intent: null, memory: m };
-      if (index === 0) return { intent: { heating: { on: false } }, memory: m };
-      return {
-        intent: {
-          heating: m.roomTarget === null ? { on: true } : { on: true, target: m.roomTarget },
-        },
-        memory: m,
-      };
+      return { intent: index === 0 ? { heating: { on: false } } : heatingOn(), memory: m };
     case 'heater-mode': {
-      if (!isDimming) return { intent: null, memory: m };
-      const mode = HEATING_MODES[index];
-      if (mode === undefined) return { intent: null, memory: m, note: `no heating mode ${index}` };
-      if (mode === 'off') return { intent: { heating: { on: false } }, memory: m };
-      return {
-        intent: { heating: m.roomTarget === null ? { mode } : { mode, target: m.roomTarget } },
-        memory: m,
-      };
+      if (isState)
+        return {
+          intent: index === 0 ? { heating: { on: false } } : heatingOn(m.heatingLevel),
+          memory: m,
+        };
+      const mode = level(HEATING_LEVELS);
+      if (!mode) return { intent: null, memory: m, note: `no segment ${index}` };
+      m.heatingLevel = mode;
+      return { intent: heatingOn(mode), memory: m };
     }
     case 'heater-setpoint':
       if (!isDimming) return { intent: null, memory: m };
@@ -259,28 +294,38 @@ export function fromDbus(
       m.roomTarget = index;
       return { intent: { heating: { target: index } }, memory: m };
     case 'water-mode': {
-      if (!isDimming) return { intent: null, memory: m };
-      const mode = WATER_MODES[index];
-      if (mode === undefined) return { intent: null, memory: m, note: `no water mode ${index}` };
+      if (isState)
+        return { intent: { water: { mode: index === 0 ? 'off' : m.waterLevel } }, memory: m };
+      const mode = level(WATER_LEVELS);
+      if (!mode) return { intent: null, memory: m, note: `no segment ${index}` };
+      m.waterLevel = mode;
       return { intent: { water: { mode } }, memory: m };
     }
     case 'ac-switch':
       if (!isState) return { intent: null, memory: m };
       return { intent: { ac: { on: index !== 0 } }, memory: m };
     case 'ac-mode': {
-      if (!isDimming) return { intent: null, memory: m };
-      const mode = AC_MODES[index];
-      if (mode === undefined) return { intent: null, memory: m, note: `no AC mode ${index}` };
-      if (mode === 'off') return { intent: { ac: { on: false } }, memory: m };
+      if (isState) {
+        return {
+          intent: index === 0 ? { ac: { on: false } } : { ac: { mode: m.acMode, fan: m.acFan } },
+          memory: m,
+        };
+      }
+      const mode = level(AC_MODE_LEVELS);
+      if (!mode) return { intent: null, memory: m, note: `no segment ${index}` };
+      m.acMode = mode;
       return { intent: { ac: { mode, fan: m.acFan } }, memory: m };
     }
     case 'ac-fan': {
-      if (!isDimming) return { intent: null, memory: m };
-      const fan = AC_FANS[index];
-      if (fan === undefined) return { intent: null, memory: m, note: `no fan speed ${index}` };
+      if (isState) {
+        // The fan's own switch: off is the unit off; on, with the unit off, is ventilation.
+        if (index === 0) return { intent: { ac: { on: false } }, memory: m };
+        return { intent: control.ac.on ? null : { ac: { mode: 'vent', fan: m.acFan } }, memory: m };
+      }
+      const fan = level(AC_FANS);
+      if (!fan) return { intent: null, memory: m, note: `no segment ${index}` };
       m.acFan = fan;
-      if (!control.ac.on) return { intent: null, memory: m, note: `remembered ${fan}` };
-      return { intent: { ac: { fan } }, memory: m };
+      return { intent: control.ac.on ? { ac: { fan } } : { ac: { mode: 'vent', fan } }, memory: m };
     }
     case 'ac-setpoint':
       if (!isDimming) return { intent: null, memory: m };

@@ -21,12 +21,12 @@
     oneditprepare: function () {
       const roles = [
         ['heater-switch', 'Heater — toggle on/off'],
-        ['heater-mode', 'Heater — dropdown Off/Eco/High/Boost'],
+        ['heater-mode', 'Heater — stepped: off | Eco · High · Boost'],
         ['heater-setpoint', 'Heater — temperature setpoint 0–30 °C (0 = off)'],
-        ['water-mode', 'Water — dropdown Off/Eco/Hot/Boost'],
+        ['water-mode', 'Water — stepped: off | Eco · Hot · Boost'],
         ['ac-switch', 'AC — toggle on/off'],
-        ['ac-mode', 'AC — dropdown Off/Vent/Cool/Hot/Auto'],
-        ['ac-fan', 'AC — dropdown Low/Mid/High/Night'],
+        ['ac-mode', 'AC — stepped: off | Vent · Cool · Hot · Auto'],
+        ['ac-fan', 'AC — stepped: off | Low · Mid · High · Night'],
         ['ac-setpoint', 'AC — temperature setpoint 16–30 °C'],
         ['temp-room', 'Temperature sensor — room'],
         ['temp-water', 'Temperature sensor — water heater'],
@@ -35,7 +35,7 @@
       const select = $('#node-input-role');
       for (const [value, label] of roles) select.append($('<option>').val(value).text(label));
       select.val(this.role || 'heater-switch');
-      const types = { 1: 'Toggle', 3: 'Temperature setpoint', 6: 'Dropdown' };
+      const types = { 1: 'Toggle', 3: 'Temperature setpoint', 4: 'Stepped switch' };
       const temps = { 2: 'Generic', 3: 'Room', 5: 'Water heater' };
       const show = () => {
         const role = select.val();
@@ -51,7 +51,14 @@
             lines.push('Temperature type: ' + temps[s.temperatureType]);
           } else {
             lines.push('Virtual Switch node, output type: ' + types[s.type]);
-            if (s.labels) lines.push('Options, in this order: ' + s.labels.join(', '));
+            if (s.steps) {
+              lines.push('Max steps: ' + s.steps.length + ' (the GX numbers the segments from 1)');
+              lines.push(
+                'Put the legend in its name: ' +
+                  s.steps.map((label, i) => i + 1 + ' ' + label).join(' · '),
+              );
+              lines.push('Wire both its State and Value outputs into this node');
+            }
             if (s.min !== undefined)
               lines.push('Min ' + s.min + ', max ' + s.max + ', step ' + s.step);
             if (s.measurement) lines.push('Tick "include measurement" to show the temperature');
@@ -107,29 +114,35 @@
   <h3>Wiring</h3>
   <p>
     Into this node's input: the <b>truma</b> node's state output (1) and command output (3), and the
-    virtual switch's <b>second</b> output (what somebody changed on the GX). Output 1 goes to the
-    virtual switch's input; output 2 goes to the truma node's input.
+    virtual switch's outputs after the first (what somebody changed on the GX: the second carries
+    the on/off, a stepped switch's third the segment). Output 1 goes to the virtual switch's input;
+    output 2 goes to the truma node's input.
   </p>
 
   <h3>Roles, and the Victron node each wants</h3>
+  <p>
+    A stepped switch is an on/off with a row of segments beside it. The GX numbers the segments from
+    1 and shows no labels, so put the legend in the switch's name; off is the switch itself, and
+    tapping a segment while off switches on at that level.
+  </p>
   <dl class="message-properties">
     <dt>heater-switch <span class="property-type">Toggle</span></dt>
     <dd>Heating on or off. On returns to the last setpoint.</dd>
-    <dt>heater-mode <span class="property-type">Dropdown: Off, Eco, High, Boost</span></dt>
+    <dt>heater-mode <span class="property-type">Stepped: 1 Eco · 2 High · 3 Boost</span></dt>
     <dd>The heating level.</dd>
     <dt>heater-setpoint <span class="property-type">Temperature setpoint 0–30, step 1</span></dt>
     <dd>
       The room setpoint; below 5 is off. Tick "include measurement" and the room temperature shows
       on the control.
     </dd>
-    <dt>water-mode <span class="property-type">Dropdown: Off, Eco, Hot, Boost</span></dt>
+    <dt>water-mode <span class="property-type">Stepped: 1 Eco · 2 Hot · 3 Boost</span></dt>
     <dd>The water level.</dd>
     <dt>ac-switch <span class="property-type">Toggle</span></dt>
     <dd>Air conditioner on, in its last mode, or off.</dd>
-    <dt>ac-mode <span class="property-type">Dropdown: Off, Vent, Cool, Hot, Auto</span></dt>
+    <dt>ac-mode <span class="property-type">Stepped: 1 Vent · 2 Cool · 3 Hot · 4 Auto</span></dt>
     <dd>The mode.</dd>
-    <dt>ac-fan <span class="property-type">Dropdown: Low, Mid, High, Night</span></dt>
-    <dd>The fan speed; while the unit is off it is remembered for when it starts.</dd>
+    <dt>ac-fan <span class="property-type">Stepped: 1 Low · 2 Mid · 3 High · 4 Night</span></dt>
+    <dd>The fan speed; on its own, ventilation at that speed; its off is the unit off.</dd>
     <dt>ac-setpoint <span class="property-type">Temperature setpoint 16–30, step 1</span></dt>
     <dd>The setpoint, with the unit's own sensor shown on the control.</dd>
     <dt>

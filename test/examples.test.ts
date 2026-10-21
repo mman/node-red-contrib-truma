@@ -7,7 +7,12 @@ import {
   PARENT_FOR_ROLE,
   SERVICE_FOR_ROLE,
 } from '../src/adapters/homekit.js';
-import { VICTRON_ROLES, VICTRON_SPECS, type VictronRole } from '../src/adapters/victron.js';
+import {
+  VICTRON_ROLES,
+  VICTRON_SPECS,
+  stepLegend,
+  type VictronRole,
+} from '../src/adapters/victron.js';
 
 const EXAMPLES = join(__dirname, '..', 'examples');
 const README = readFileSync(join(__dirname, '..', 'README.md'), 'utf8');
@@ -139,15 +144,19 @@ describe('examples/victron.json', () => {
       } else {
         expect(target.type, role).toBe('victron-virtual-switch');
         expect(target.switch_1_type, role).toBe(spec.type);
-        if (spec.labels)
-          expect(JSON.parse(String(target.switch_1_label)), role).toEqual(spec.labels);
-        if (spec.min !== undefined) {
+        if (spec.steps) {
+          // A stepped switch: as many segments as levels, and the legend in the name.
+          expect(target.switch_1_max, role).toBe(spec.steps.length);
+          expect(String(target.switch_1_customname), role).toContain(stepLegend(spec.steps));
+          expect(target.outputs, role).toBe(3);
+          // The on/off comes out of the second output, the segment of the third.
+          expect(target.wires![2], `${target.id} value → ${a.id}`).toContain(a.id);
+        } else if (spec.min !== undefined) {
           expect(target.switch_1_min, role).toBe(spec.min);
           expect(target.switch_1_max, role).toBe(spec.max);
           expect(target.switch_1_step, role).toBe(spec.step);
         }
         expect(target.switch_1_include_measurement, role).toBe(spec.measurement === true);
-        // What a person changes on the GX comes out of the switch's second output.
         expect(target.wires![1], `${target.id} → ${a.id}`).toContain(a.id);
       }
     }

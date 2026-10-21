@@ -5,6 +5,7 @@ import {
   fromDbus,
   initialMemory,
   isFromVictron,
+  stepLegend,
   toDbus,
   victronMapping,
   victronReady,
@@ -16,6 +17,8 @@ import { controlSteps, finalControl } from './control-fixtures.js';
 
 const options = { output: 'output_1', temperaturePath: 'Temperature' };
 const P = 'SwitchableOutput/output_1/';
+const S = `${P}State`;
+const D = `${P}Dimming`;
 const idle = finalControl('real-idle-inetbox.lin');
 const heating = projectIntent(idle, { heating: { on: true, mode: 'high', target: 21 } });
 const water = projectIntent(idle, { water: { mode: 'hot' } });
@@ -38,19 +41,21 @@ describe('the Victron layout', () => {
       const spec = VICTRON_SPECS[role];
       if (spec.node === 'virtual-temperature') expect(spec.temperatureType).toBeDefined();
       else expect(spec.type).toBeDefined();
-      if (spec.type === 6) expect(spec.labels!.length).toBeGreaterThan(1);
+      if (spec.type === 4) expect(spec.steps!.length).toBeGreaterThan(1);
       if (spec.type === 3) expect(spec.max).toBeGreaterThan(spec.min!);
     }
   });
 
-  it('offers the user the labels asked for, in the order the dropdown indexes them', () => {
-    expect(VICTRON_SPECS['heater-mode'].labels).toEqual(['Off', 'Eco', 'High', 'Boost']);
-    expect(VICTRON_SPECS['water-mode'].labels).toEqual(['Off', 'Eco', 'Hot', 'Boost']);
-    expect(VICTRON_SPECS['ac-mode'].labels).toEqual(['Off', 'Vent', 'Cool', 'Hot', 'Auto']);
+  it('puts the levels on segments, with off on the switch itself', () => {
+    expect(VICTRON_SPECS['heater-mode'].steps).toEqual(['Eco', 'High', 'Boost']);
+    expect(VICTRON_SPECS['water-mode'].steps).toEqual(['Eco', 'Hot', 'Boost']);
+    expect(VICTRON_SPECS['ac-mode'].steps).toEqual(['Vent', 'Cool', 'Hot', 'Auto']);
     // No "Auto" fan: the real box's auto fan cannot be asked for.
-    expect(VICTRON_SPECS['ac-fan'].labels).toEqual(['Low', 'Mid', 'High', 'Night']);
+    expect(VICTRON_SPECS['ac-fan'].steps).toEqual(['Low', 'Mid', 'High', 'Night']);
     expect(VICTRON_SPECS['heater-setpoint']).toMatchObject({ min: 0, max: 30, step: 1 });
     expect(VICTRON_SPECS['ac-setpoint']).toMatchObject({ min: 16, max: 30, step: 1 });
+    // The GX numbers segments from 1 and shows no labels; the name carries them.
+    expect(stepLegend(['Eco', 'High', 'Boost'])).toBe('1 Eco · 2 High · 3 Boost');
   });
 
   it('sends only paths under the chosen output, or the temperature path', () => {
@@ -71,16 +76,19 @@ describe('the Victron layout', () => {
 });
 
 describe('heater controls', () => {
-  it('show the heater as a toggle, a level and a setpoint with the room temperature', () => {
-    expect(out('heater-switch', idle)).toEqual({ [`${P}State`]: 0 });
-    expect(out('heater-switch', heating)).toEqual({ [`${P}State`]: 1 });
-    expect(out('heater-mode', idle)).toEqual({ [`${P}Dimming`]: 0 });
-    expect(out('heater-mode', heating)).toEqual({ [`${P}Dimming`]: 2 });
+  it('show the heater as a toggle, a stepped level and a setpoint with the room temperature', () => {
+    expect(out('heater-switch', idle)).toEqual({ [S]: 0 });
+    expect(out('heater-switch', heating)).toEqual({ [S]: 1 });
+    // Off, with the last level still selected on its segment.
+    expect(out('heater-mode', idle)).toEqual({ [S]: 0, [D]: 1 });
+    expect(out('heater-mode', heating)).toEqual({ [S]: 1, [D]: 2 });
+    const m = toDbus('heater-mode', heating, initialMemory(), options).memory;
+    expect(out('heater-mode', idle, m)).toEqual({ [S]: 0, [D]: 2 });
     expect(out('heater-setpoint', idle)).toEqual({
-      [`${P}Dimming`]: 0,
+      [D]: 0,
       [`${P}Measurement`]: idle.heating.current,
     });
-    expect(out('heater-setpoint', heating)[`${P}Dimming`]).toBe(21);
+    expect(out('heater-setpoint', heating)[D]).toBe(21);
   });
 
   it('switch on at the last setpoint, and off', () => {
@@ -93,15 +101,20 @@ describe('heater controls', () => {
     expect(ask('heater-switch', 'Dimming', 1, idle).intent).toBeNull();
   });
 
-  it('pick a level from the dropdown', () => {
-    expect(ask('heater-mode', 'Dimming', 0, heating).intent).toEqual({ heating: { on: false } });
+  it('take a tapped segment as the level, switching on if need be', () => {
     expect(ask('heater-mode', 'Dimming', 3, heating).intent).toEqual({
       heating: { mode: 'boost', target: 21 },
     });
     expect(ask('heater-mode', 'Dimming', 1, idle).intent).toEqual({ heating: { mode: 'eco' } });
     expect(ask('heater-mode', 'Dimming', 9, idle)).toMatchObject({
       intent: null,
-      note: 'no heating mode 9',
+      note: 'no segment 9',
+    });
+    // The control's own switch: off, or on at the level its segment shows.
+    expect(ask('heater-mode', 'State', 0, heating).intent).toEqual({ heating: { on: false } });
+    const m = toDbus('heater-mode', heating, initialMemory(), options).memory;
+    expect(ask('heater-mode', 'State', 1, idle, m).intent).toEqual({
+      heating: { mode: 'high', target: 21 },
     });
   });
 
@@ -120,41 +133,56 @@ describe('heater controls', () => {
 });
 
 describe('water control', () => {
-  it('shows and sets the level', () => {
-    expect(out('water-mode', idle)).toEqual({ [`${P}Dimming`]: 0 });
-    expect(out('water-mode', water)).toEqual({ [`${P}Dimming`]: 2 });
+  it('shows and sets the level on its segments', () => {
+    expect(out('water-mode', idle)).toEqual({ [S]: 0, [D]: 2 });
+    expect(out('water-mode', water)).toEqual({ [S]: 1, [D]: 2 });
     const steps = controlSteps('real-water-levels.lin').filter((s) =>
       victronReady('water-mode', s.control),
     );
-    expect(new Set(steps.map((s) => out('water-mode', s.control)[`${P}Dimming`]))).toEqual(
-      new Set([0, 1, 2, 3]),
-    );
+    // Boost, hot, eco, then off - with the memory carried along, so that off
+    // still shows the eco it was last at on its segment.
+    let memory = initialMemory();
+    const seen: string[] = [];
+    for (const s of steps) {
+      const r = toDbus('water-mode', s.control, memory, options);
+      memory = r.memory;
+      seen.push(`${r.out[S]}/${r.out[D]}`);
+    }
+    expect(new Set(seen)).toEqual(new Set(['0/1', '1/1', '1/2', '1/3']));
+    expect(seen[seen.length - 1]).toBe('0/1');
     expect(ask('water-mode', 'Dimming', 3, idle).intent).toEqual({ water: { mode: 'boost' } });
-    expect(ask('water-mode', 'Dimming', 0, water).intent).toEqual({ water: { mode: 'off' } });
+    expect(ask('water-mode', 'State', 0, water).intent).toEqual({ water: { mode: 'off' } });
+    expect(ask('water-mode', 'State', 1, idle).intent).toEqual({ water: { mode: 'hot' } });
+    const m = toDbus(
+      'water-mode',
+      projectIntent(idle, { water: { mode: 'eco' } }),
+      initialMemory(),
+      options,
+    ).memory;
+    expect(ask('water-mode', 'State', 1, idle, m).intent).toEqual({ water: { mode: 'eco' } });
   });
 });
 
 describe('air conditioner controls', () => {
   it('show the unit', () => {
-    expect(out('ac-switch', cooling)).toEqual({ [`${P}State`]: 1 });
-    expect(out('ac-switch', venting)).toEqual({ [`${P}State`]: 1 });
-    expect(out('ac-switch', idle)).toEqual({ [`${P}State`]: 0 });
-    expect(out('ac-mode', cooling)).toEqual({ [`${P}Dimming`]: 2 });
-    expect(out('ac-fan', cooling)).toEqual({ [`${P}Dimming`]: 1 });
-    expect(out('ac-setpoint', cooling)).toMatchObject({ [`${P}Dimming`]: 22 });
+    expect(out('ac-switch', cooling)).toEqual({ [S]: 1 });
+    expect(out('ac-switch', venting)).toEqual({ [S]: 1 });
+    expect(out('ac-switch', idle)).toEqual({ [S]: 0 });
+    expect(out('ac-mode', cooling)).toEqual({ [S]: 1, [D]: 2 });
+    expect(out('ac-mode', idle)).toEqual({ [S]: 0, [D]: 4 });
+    expect(out('ac-fan', cooling)).toEqual({ [S]: 1, [D]: 2 });
+    expect(out('ac-setpoint', cooling)).toMatchObject({ [D]: 22 });
     // Switched off, the fan keeps the speed it last ran at, not the `low` the frame reports.
     const m = toDbus('ac-fan', cooling, initialMemory(), options).memory;
-    expect(out('ac-fan', idle, m)).toEqual({ [`${P}Dimming`]: 1 });
-    expect(out('ac-fan', idle)).toEqual({ [`${P}Dimming`]: 0 });
+    expect(out('ac-fan', idle, m)).toEqual({ [S]: 0, [D]: 2 });
+    expect(out('ac-fan', idle)).toEqual({ [S]: 0, [D]: 1 });
   });
 
   it('read the real captures', () => {
     const steps = controlSteps('real-ac-cool-speeds.lin').filter((s) =>
       victronReady('ac-fan', s.control),
     );
-    expect(new Set(steps.map((s) => out('ac-fan', s.control)[`${P}Dimming`]))).toEqual(
-      new Set([0, 1, 2, 3]),
-    );
+    expect(new Set(steps.map((s) => out('ac-fan', s.control)[D]))).toEqual(new Set([1, 2, 3, 4]));
     expect(steps.some((s) => out('ac-setpoint', s.control)[`${P}Measurement`] !== undefined)).toBe(
       true,
     );
@@ -163,25 +191,24 @@ describe('air conditioner controls', () => {
   it('switch, choose a mode, a fan and a setpoint', () => {
     expect(ask('ac-switch', 'State', 1, idle).intent).toEqual({ ac: { on: true } });
     expect(ask('ac-switch', 'State', 0, cooling).intent).toEqual({ ac: { on: false } });
-    expect(ask('ac-mode', 'Dimming', 0, cooling).intent).toEqual({ ac: { on: false } });
+    expect(ask('ac-mode', 'State', 0, cooling).intent).toEqual({ ac: { on: false } });
+    expect(ask('ac-mode', 'State', 1, idle).intent).toEqual({ ac: { mode: 'auto', fan: 'low' } });
     expect(ask('ac-mode', 'Dimming', 1, idle).intent).toEqual({ ac: { mode: 'vent', fan: 'low' } });
     expect(ask('ac-mode', 'Dimming', 3, cooling).intent).toEqual({
       ac: { mode: 'hot', fan: 'mid' },
     });
-    expect(ask('ac-fan', 'Dimming', 3, cooling).intent).toEqual({ ac: { fan: 'night' } });
+    expect(ask('ac-fan', 'Dimming', 4, cooling).intent).toEqual({ ac: { fan: 'night' } });
     expect(ask('ac-setpoint', 'Dimming', 24, cooling).intent).toEqual({ ac: { target: 24 } });
   });
 
-  it('remember a fan or setpoint chosen while the unit is off, for when it starts', () => {
-    const fan = ask('ac-fan', 'Dimming', 2, idle);
-    expect(fan.intent).toBeNull();
-    expect(fan.note).toContain('high');
-    expect(ask('ac-mode', 'Dimming', 2, idle, fan.memory).intent).toEqual({
-      ac: { mode: 'cool', fan: 'high' },
-    });
+  it('let the fan on its own mean ventilation, as the HomeKit fan does', () => {
+    expect(ask('ac-fan', 'Dimming', 3, idle).intent).toEqual({ ac: { mode: 'vent', fan: 'high' } });
+    expect(ask('ac-fan', 'State', 1, idle).intent).toEqual({ ac: { mode: 'vent', fan: 'low' } });
+    expect(ask('ac-fan', 'State', 1, cooling).intent).toBeNull();
+    expect(ask('ac-fan', 'State', 0, venting).intent).toEqual({ ac: { on: false } });
     const target = ask('ac-setpoint', 'Dimming', 25, venting);
     expect(target.intent).toBeNull();
-    expect(out('ac-setpoint', venting, target.memory)[`${P}Dimming`]).toBe(25);
+    expect(out('ac-setpoint', venting, target.memory)[D]).toBe(25);
   });
 });
 
@@ -202,12 +229,17 @@ describe('round trips', () => {
     ['heater-switch', 'State', 1, idle],
     ['heater-switch', 'State', 0, heating],
     ['heater-mode', 'Dimming', 3, heating],
+    ['heater-mode', 'Dimming', 1, idle],
+    ['heater-mode', 'State', 0, heating],
     ['heater-setpoint', 'Dimming', 19, idle],
     ['heater-setpoint', 'Dimming', 0, heating],
     ['water-mode', 'Dimming', 1, idle],
+    ['water-mode', 'State', 0, water],
     ['ac-switch', 'State', 0, cooling],
     ['ac-mode', 'Dimming', 4, idle],
-    ['ac-fan', 'Dimming', 3, cooling],
+    ['ac-mode', 'State', 0, cooling],
+    ['ac-fan', 'Dimming', 4, cooling],
+    ['ac-fan', 'Dimming', 2, idle],
     ['ac-setpoint', 'Dimming', 27, cooling],
   ];
   for (const [role, path, value, control] of cases) {
@@ -227,8 +259,8 @@ describe('messages from the GX', () => {
     );
     expect(isFromVictron({ payload: 1, topic: 'x' })).toBe(false);
     const mapping = victronMapping('heater-switch', options);
-    const lastOut = { [`${P}State`]: 1 };
-    expect(mapping.echo({ source_path: `/${P}State`, payload: 1 }, lastOut)).toBe(true);
-    expect(mapping.echo({ source_path: `/${P}State`, payload: 0 }, lastOut)).toBe(false);
+    const lastOut = { [S]: 1 };
+    expect(mapping.echo({ source_path: `/${S}`, payload: 1 }, lastOut)).toBe(true);
+    expect(mapping.echo({ source_path: `/${S}`, payload: 0 }, lastOut)).toBe(false);
   });
 });
