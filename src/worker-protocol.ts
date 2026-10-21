@@ -55,6 +55,8 @@ export interface WorkerOpenOptions {
   commandTimeoutMs?: number;
   /** Refuse to write on top of a settings push older than this. */
   seedMaxAgeMs?: number;
+  /** Keep heating and air conditioning mutually exclusive (the default). */
+  exclusivity?: boolean;
 }
 
 /** Node → worker. */
@@ -141,7 +143,17 @@ export type FromWorker =
       detail: string;
       listenedMs: number;
     }
-  | { type: 'command-update'; id: string; phase: CommandPhase; detail: string; counters?: number[] }
+  | {
+      type: 'command-update';
+      id: string;
+      phase: CommandPhase;
+      detail: string;
+      counters?: number[];
+      /** On `planned`: what will actually be written, after the policy. */
+      effective?: TrumaCommandInput;
+      /** On `planned`: what the policy added, in words. */
+      applied?: string[];
+    }
   | { type: 'presence'; busActive: boolean; lastPollTMs: number | null; foreignInetbox: boolean }
   | { type: 'silence'; forMs: number; recovered: boolean }
   | { type: 'log'; level: 'log' | 'warn' | 'error'; text: string };

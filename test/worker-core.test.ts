@@ -197,7 +197,13 @@ describe('WorkerCore in active mode', () => {
       id: 'c1',
       input: { targetTempRoom: 19, heatingMode: 'eco', targetTempWater: 40 },
     });
-    expect(r.of('command-update').at(-1)).toMatchObject({ id: 'c1', phase: 'planned' });
+    expect(r.of('command-update').at(-1)).toMatchObject({
+      id: 'c1',
+      phase: 'planned',
+      // Nothing was running, so the policy had nothing to add.
+      effective: { targetTempRoom: 19, heatingMode: 'eco', targetTempWater: 40 },
+      applied: [],
+    });
     expect(toHex((await r.master.poll18())!)).toMatch(new RegExp(`^${hexOf(DATA_PENDING_READY)}`));
 
     const counters: number[] = [];

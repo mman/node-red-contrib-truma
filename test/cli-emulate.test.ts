@@ -43,7 +43,7 @@ describe('truma-lin emulate', () => {
     const io = capture();
     expect(
       await runCli(
-        ['emulate', '--mode', 'dry-run', '--write', '{"heatingMode":"eco"}', '-s', '0.1'],
+        ['emulate', '--mode', 'dry-run', '--write', '{"heating":{"mode":"eco"}}', '-s', '0.1'],
         io,
       ),
     ).toBe(2);
@@ -51,6 +51,17 @@ describe('truma-lin emulate', () => {
     expect(
       await runCli(['emulate', '--mode', 'dry-run', '--write', 'not json', '-s', '0.1'], io),
     ).toBe(2);
+  });
+
+  it('refuses a write it does not understand, naming the field', async () => {
+    const io = capture();
+    expect(
+      await runCli(
+        ['emulate', '--mode', 'dry-run', '--write', '{"heatingMode":"eco"}', '-s', '0.1'],
+        io,
+      ),
+    ).toBe(2);
+    expect(io.stderr).toContain('--write: unknown field(s) heatingMode');
   });
 
   it('rejects an unknown mode or duties value', async () => {

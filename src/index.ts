@@ -32,9 +32,13 @@ import { readPersisted, writePersisted } from './persist.js';
 import {
   DEFAULT_TARGET_TEMP_ROOM,
   SEED_MAX_AGE_MS,
+  type AcModeLabel,
+  type HeatingModeLabel,
   type TrumaCommandInput,
 } from './truma/command.js';
-import { COMMAND_TIMEOUT_MS } from './truma/slave.js';
+import { deriveControl, type PendingCommand } from './truma/control.js';
+import { INTENT_EXAMPLE, parseIntent, toCommandInput, type Intent } from './truma/intent.js';
+import { COMMAND_TIMEOUT_MS, type CommandPhase } from './truma/slave.js';
 import { diffState, emptyState, summarise, type TrumaState } from './truma/state.js';
 import { GUARD_LISTEN_MS } from './worker-core.js';
 import { createWorkerClient, type WorkerClientLike } from './worker-client.js';
@@ -69,6 +73,7 @@ export interface TrumaNodeDef extends NodeDef {
   minIntervalMs?: string | number;
   captureFile?: string;
   logFrames?: boolean;
+  exclusivity?: boolean | string;
   /**
    * Timing knobs. Not in the editor: the defaults are right for a vehicle, and
    * these exist so that the reconnect, backoff, watchdog, silence and guard
@@ -101,6 +106,8 @@ export interface TrumaSettings {
   minIntervalMs: number;
   captureFile?: string;
   logFrames: boolean;
+  /** Heating on switches the AC off and vice versa; see truma/policy.ts. */
+  exclusivity: boolean;
   reconnectMinMs: number;
   reconnectMaxMs: number;
   watchdogIntervalMs: number;
@@ -153,6 +160,7 @@ export function readSettings(def: TrumaNodeDef): TrumaSettings {
     minIntervalMs: Math.max(0, num(def.minIntervalMs, 1000)),
     captureFile: (def.captureFile ?? '').trim() || undefined,
     logFrames: bool(def.logFrames, false),
+    exclusivity: bool(def.exclusivity, true),
     reconnectMinMs: Math.max(1, num(def.reconnectMinMs, RECONNECT_MIN_MS)),
     reconnectMaxMs: Math.max(1, num(def.reconnectMaxMs, RECONNECT_MAX_MS)),
     watchdogIntervalMs: Math.max(1, num(def.watchdogIntervalMs, WATCHDOG_INTERVAL_MS)),
@@ -170,10 +178,8 @@ export function readSettings(def: TrumaNodeDef): TrumaSettings {
 export type InputRequest =
   | { kind: 'get' }
   | { kind: 'enable-tx' }
-  | { kind: 'command'; input: TrumaCommandInput }
+  | { kind: 'command'; intent: Intent }
   | { kind: 'invalid'; error: string };
-
-const COMMAND_KEYS = ['targetTempRoom', 'heatingMode', 'targetTempWater', 'ac'] as const;
 
 export function parseInput(payload: unknown): InputRequest {
   if (payload === undefined || payload === null || payload === '' || payload === true) {
@@ -184,7 +190,7 @@ export function parseInput(payload: unknown): InputRequest {
     if (payload === 'enable-tx') return { kind: 'enable-tx' };
     return {
       kind: 'invalid',
-      error: `unknown command "${payload}"; send an object such as {"heatingMode":"eco","targetTempRoom":19}`,
+      error: `unknown command "${payload}"; send an object such as ${INTENT_EXAMPLE}`,
     };
   }
   if (typeof payload !== 'object') {
@@ -199,33 +205,31 @@ export function parseInput(payload: unknown): InputRequest {
     if (obj.command === 'enable-tx') return { kind: 'enable-tx' };
     return { kind: 'invalid', error: `unknown command "${obj.command}"` };
   }
-  const known = Object.keys(obj).filter((k) => (COMMAND_KEYS as readonly string[]).includes(k));
-  const unknown = Object.keys(obj).filter((k) => !(COMMAND_KEYS as readonly string[]).includes(k));
-  if (known.length === 0) {
-    return {
-      kind: 'invalid',
-      error: `nothing to set; expected one of ${COMMAND_KEYS.join(', ')}${unknown.length ? ` (got ${unknown.join(', ')})` : ''}`,
-    };
-  }
-  if (unknown.length > 0) {
-    return {
-      kind: 'invalid',
-      error: `unknown field(s) ${unknown.join(', ')}; expected only ${COMMAND_KEYS.join(', ')}`,
-    };
-  }
-  const input: TrumaCommandInput = {};
-  if ('targetTempRoom' in obj)
-    input.targetTempRoom = obj.targetTempRoom as TrumaCommandInput['targetTempRoom'];
-  if ('heatingMode' in obj) input.heatingMode = obj.heatingMode as TrumaCommandInput['heatingMode'];
-  if ('targetTempWater' in obj)
-    input.targetTempWater = obj.targetTempWater as TrumaCommandInput['targetTempWater'];
-  if ('ac' in obj) {
-    if (typeof obj.ac !== 'object' || obj.ac === null)
-      return { kind: 'invalid', error: 'ac must be an object' };
-    input.ac = obj.ac as TrumaCommandInput['ac'];
-  }
-  return { kind: 'command', input };
+  const parsed = parseIntent(obj);
+  return parsed.ok
+    ? { kind: 'command', intent: parsed.intent }
+    : { kind: 'invalid', error: parsed.error };
 }
+
+/** A command a flow asked for, from the moment it was sent until its verdict. */
+interface CommandOrigin {
+  msg: NodeMessage;
+  intent: Intent;
+  input: TrumaCommandInput;
+  /** What the worker will actually write, once it has said so. */
+  effective?: TrumaCommandInput;
+  phase: CommandPhase;
+  askedAt: number;
+}
+
+/** The phases after which a command is over, one way or the other. */
+const TERMINAL_PHASES: readonly CommandPhase[] = [
+  'confirmed',
+  'failed',
+  'rejected-by-panel',
+  'unconfirmed',
+  'cancelled',
+];
 
 type Fill = 'red' | 'green' | 'yellow' | 'blue' | 'grey';
 type Shape = 'ring' | 'dot';
@@ -260,8 +264,13 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
     let busQuiet = false;
     let uploadingText: string | undefined;
     let commandSeq = 0;
-    /** The message that asked for each command, so its lifecycle can carry it. */
-    const commandOrigins = new Map<string, NodeMessage>();
+    /**
+     * Each command still in flight, by id: the message that asked for it, so
+     * the lifecycle can carry it, and what it asked, so the state can show
+     * it as pending. Entries leave on a terminal phase, so whatever is here
+     * is pending - normally one at most, since the slave holds one command.
+     */
+    const commandOrigins = new Map<string, CommandOrigin>();
 
     // Persistence: what we knew last time, and when.
     const persistPath = settings.persist
@@ -292,16 +301,48 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
       dryRunFallback: false,
     };
 
-    /** The state as consumers see it: the state plus what only the node knows. */
-    const outgoing = () => ({
-      ...state,
-      meta: {
-        ...state.meta,
-        mode: settings.effectiveMode,
-        txEnabled,
-        persistedAgeMs: liveStateSeen || persistedAt === null ? null : Date.now() - persistedAt,
-      },
+    /** The command in flight as the control view shows it, the newest if several. */
+    const pendingCommand = (): PendingCommand | null => {
+      let latest: [string, CommandOrigin] | undefined;
+      for (const entry of commandOrigins) latest = entry;
+      if (!latest) return null;
+      const [id, origin] = latest;
+      return {
+        id,
+        phase: origin.phase,
+        intent: origin.intent,
+        sinceMs: Date.now() - origin.askedAt,
+      };
+    };
+
+    /** The modes running now, for resolving "on" in a request. */
+    const currentModes = () => ({
+      heating: (state.settings.heatingMode?.label as HeatingModeLabel | undefined) ?? null,
+      ac: (state.ac.mode?.label as AcModeLabel | undefined) ?? null,
     });
+
+    /** The state as consumers see it: the state plus what only the node knows. */
+    const outgoing = () => {
+      const persistedAgeMs =
+        liveStateSeen || persistedAt === null ? null : Date.now() - persistedAt;
+      return {
+        ...state,
+        meta: {
+          ...state.meta,
+          mode: settings.effectiveMode,
+          txEnabled,
+          persistedAgeMs,
+        },
+        control: deriveControl({
+          state,
+          live: liveStateSeen && !busQuiet,
+          txEnabled,
+          mode: settings.effectiveMode,
+          persistedAgeMs,
+          pending: pendingCommand(),
+        }),
+      };
+    };
 
     const describe = () => {
       const parts: string[] = [];
@@ -460,13 +501,12 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
         }
         case 'command-update': {
           const origin = commandOrigins.get(m.id);
-          if (
-            ['confirmed', 'failed', 'rejected-by-panel', 'unconfirmed', 'cancelled'].includes(
-              m.phase,
-            )
-          ) {
-            commandOrigins.delete(m.id);
+          const terminal = TERMINAL_PHASES.includes(m.phase);
+          if (origin) {
+            origin.phase = m.phase;
+            if (m.effective) origin.effective = m.effective;
           }
+          if (terminal) commandOrigins.delete(m.id);
           uploadingText =
             m.phase === 'uploading' || m.phase === 'planned' || m.phase === 'awaiting-ack'
               ? `command ${m.phase}`
@@ -475,29 +515,41 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
             null,
             null,
             {
-              ...(origin ?? {}),
+              ...(origin?.msg ?? {}),
               topic: 'truma/command',
               payload: {
                 id: m.id,
                 phase: m.phase,
                 detail: m.detail,
                 counters: m.counters ?? [],
-                requested: (origin as { payload?: unknown } | undefined)?.payload,
+                requested: origin?.msg.payload,
+                intent: origin?.intent,
+                effective: origin?.effective ?? m.effective,
+                applied: m.applied,
+                terminal,
+                ok: terminal ? m.phase === 'confirmed' : null,
               },
             },
           ]);
           if (m.phase === 'failed' || m.phase === 'rejected-by-panel')
             node.warn(`command ${m.id} ${m.phase}: ${m.detail}`);
+          // The control view carries the pending command, so it changed too.
+          scheduleEmit();
           showStatus();
           break;
         }
         case 'presence':
-          busQuiet = !m.busActive;
+          if (busQuiet === m.busActive) {
+            busQuiet = !m.busActive;
+            // `control.bus.live` just flipped.
+            scheduleEmit();
+          }
           showStatus();
           break;
         case 'silence':
           if (m.recovered) {
             busQuiet = false;
+            scheduleEmit();
             node.warn(`LIN bus data resumed after ${(m.forMs / 1000).toFixed(1)}s of silence`);
             showStatus();
             return;
@@ -556,6 +608,7 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
           defaultTargetTempRoom: settings.defaultTargetTempRoom,
           commandTimeoutMs: settings.commandTimeoutMs,
           seedMaxAgeMs: settings.seedMaxAgeMs,
+          exclusivity: settings.exclusivity,
         });
       } catch (err) {
         await next.terminate().catch(() => undefined);
@@ -672,8 +725,16 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
           }
           commandSeq += 1;
           const id = `${(msg as { _msgid?: string })._msgid ?? 'cmd'}-${commandSeq}`;
-          commandOrigins.set(id, msg);
-          client.send({ type: 'command', id, input: request.input });
+          const input = toCommandInput(request.intent, currentModes());
+          commandOrigins.set(id, {
+            msg,
+            intent: request.intent,
+            input,
+            phase: 'planned',
+            askedAt: Date.now(),
+          });
+          client.send({ type: 'command', id, input });
+          scheduleEmit();
           done();
           return;
         }

@@ -224,6 +224,7 @@ Drag in the **truma** node, set the serial port, and deploy.
 | Remember last state    | off            | Restore the last known state after a restart, marked with its age.                                      |
 | Default target         | `18` °C        | Room setpoint used when a heating mode is set without one.                                              |
 | Command timeout        | `120` s        | How long to wait for the CP Plus to ask for an upload.                                                  |
+| Mutually exclusive     | on             | Heating on switches the AC off and vice versa, in the same command. See [Commands](#commands).          |
 
 ### Input
 
@@ -234,7 +235,16 @@ refused on the input with a reason, and never reaches the bus.
 
 ### Outputs
 
-1. **State** — `msg.topic = "truma/state"`, with four parts:
+1. **State** — `msg.topic = "truma/state"`, with five parts:
+   - `control`: the heater as something to control, flat and in the vocabulary of the input -
+     `heating` {on, mode, target, current, active}, `water` {mode, target, current, active}, `ac`
+     {on, mode, fan, target, current, active}, `fault` {code, active}, `bus` {live, settingsKnown,
+     acKnown, txEnabled, inetboxPresent, mode, persistedAgeMs} and `pending`, the command in
+     flight. `active` means heating right now: for the room it is the one panel status that only
+     ever shows for room heating (`operating_status` says 7 for water-only and fan-only too), for
+     the boiler it is its status reading "heating" rather than "done". `fault.active` holds while
+     the panel says error even as the code alternates with zero. Everything below is what this is
+     derived from.
    - `settings`: what the heater is actually set to, from the status buffers. Authoritative.
    - `display`: what the panel is showing, from the broadcast frames. Arrives without any
      handshake, but cannot be written and is less completely understood.
@@ -251,10 +261,12 @@ refused on the input with a reason, and never reaches the bus.
 2. **Events** (when enabled) — `msg.topic = "truma/event"`, one decoded event per message.
 
 3. **Commands** — `msg.topic = "truma/command"`, the life of each command sent on the input:
-   `id`, `phase`, `detail`, `counters`, and the original `requested` payload, on a message that
-   carries the properties of the message that asked. Phases run `planned` → `uploading` →
-   `awaiting-ack` → `acked` → **`confirmed`**, or end in `rejected-by-panel`, `unconfirmed`,
-   `stalled`, `failed` or `cancelled`.
+   `id`, `phase`, `detail`, `counters`, the original `requested` payload and its `intent`,
+   `effective` (what is actually written, once planned; the policy may have added the other
+   appliance switching off, listed in `applied`), `terminal`, and `ok` - true only for confirmed,
+   null until there is a verdict - on a message that carries the properties of the message that
+   asked. Phases run `planned` → `uploading` → `awaiting-ack` → `acked` → **`confirmed`**, or end
+   in `rejected-by-panel`, `unconfirmed`, `stalled`, `failed` or `cancelled`.
 
 ### Status
 
@@ -293,15 +305,31 @@ way for the two to coexist.
 ### Commands
 
 ```json
-{ "targetTempRoom": 19, "heatingMode": "eco", "targetTempWater": 40 }
-{ "ac": { "mode": "cool", "fanSpeed": "low", "targetTemp": 22 } }
+{ "heating": { "on": true, "mode": "eco", "target": 19 } }
+{ "water": { "mode": "hot" } }
+{ "ac": { "on": true, "mode": "cool", "fan": "low", "target": 22 } }
+{ "heating": { "on": false }, "water": { "mode": "off" } }
 ```
 
-`heatingMode` is `off`, `eco`, `high` or `boost`; `targetTempWater` is `0`, `40`, `60` or `200`
-(or `off`, `eco`, `hot`, `boost`); `ac.mode` is `off`, `vent`, `cool`, `hot` or `auto`;
-`ac.fanSpeed` is `low`, `mid`, `high` or `night`. Omitted fields keep their current value. A room
-target below 5 °C or `null` switches the heating off; a mode without a target uses the default.
-Energy source and electric power are not written in this version; they pass through unchanged.
+Three sections, any of them, each with only what should change:
+
+| Section   | Fields                                                                                                               |
+| --------- | -------------------------------------------------------------------------------------------------------------------- |
+| `heating` | `on` true/false; `mode` `off`, `eco`, `high`, `boost` (the fan level); `target` 5–30 °C, or `null` for off           |
+| `water`   | `mode` `off`, `eco` (40 °C), `hot` (60 °C), `boost`                                                                  |
+| `ac`      | `on` true/false; `mode` `off`, `vent`, `cool`, `hot`, `auto`; `fan` `low`, `mid`, `high`, `night`; `target` 16–30 °C |
+
+`on: true` without a mode keeps the mode the appliance is already running in, and switches it on
+in `eco` (heating) or `auto` (AC) when it was off. `on: false` is the mode `off`. A `target` alone
+switches the heating on at that temperature; a mode without a target uses the default from the
+editor. Energy source and electric power are not written in this version; they pass through
+unchanged.
+
+**Heating and air conditioning are kept mutually exclusive.** Switching one on switches the other
+off in the same command, every AC mode included; asking for both at once is refused. Hot water is
+independent of either. The bus itself allows all three together - the panel has been seen holding
+room heat, hot water and AC auto at once - so this is a policy, and a checkbox in the editor turns
+it off.
 
 The request is validated and refused with an error if anything is wrong. Nothing reaches the bus
 until it has been merged into the settings the CP Plus itself last pushed in this session - a
@@ -353,7 +381,7 @@ npx truma-lin emulate --mode active --i-removed-the-inetbox -s 600 --capture cap
 # 6. The first write re-sends the current settings unchanged, then a real one.
 npx truma-lin emulate --mode active --i-removed-the-inetbox --noop-write -s 180
 npx truma-lin emulate --mode active --i-removed-the-inetbox -s 180 \
-  --write '{"heatingMode":"eco","targetTempRoom":19,"targetTempWater":40}'
+  --write '{"heating":{"mode":"eco","target":19},"water":{"mode":"eco"}}'
 ```
 
 Every run prints the guard's decision, each command's phases, and statistics every five seconds:

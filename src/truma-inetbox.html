@@ -11,6 +11,7 @@
       persist: { value: false },
       defaultTargetTempRoom: { value: 18, validate: RED.validators.number() },
       commandTimeoutS: { value: 120, validate: RED.validators.number() },
+      exclusivity: { value: true },
       emitOnChange: { value: true },
       minIntervalMs: { value: 1000, validate: RED.validators.number() },
       emitFrames: { value: false },
@@ -101,6 +102,20 @@
       <span style="margin-left: 8px; color: #888"
         >seconds to wait for the CP Plus to ask for an upload</span
       >
+    </div>
+    <div class="form-row">
+      <label for="node-input-exclusivity" style="width: auto"
+        ><i class="fa fa-random"></i> Keep heating and air conditioning mutually exclusive</label
+      >
+      <input
+        type="checkbox"
+        id="node-input-exclusivity"
+        style="display: inline-block; width: auto; vertical-align: top; margin-left: 8px"
+      />
+      <div style="color: #888; margin-top: 4px">
+        Switching one on switches the other off in the same command. The bus itself allows both; hot
+        water is independent either way.
+      </div>
     </div>
   </div>
   <div class="form-row">
@@ -204,17 +219,22 @@
       Empty, <code>"get"</code> or <code>{"command":"get"}</code> makes the node emit the current
       state immediately. In active mode, an object changes settings:
       <pre>
-{ "targetTempRoom": 19, "heatingMode": "eco", "targetTempWater": 40 }
-{ "ac": { "mode": "cool", "fanSpeed": "low", "targetTemp": 22 } }</pre>
-      <code>heatingMode</code> is off, eco, high or boost; <code>targetTempWater</code> is 0, 40, 60
-      or 200 (or off, eco, hot, boost); <code>ac.mode</code> is off, vent, cool, hot or auto and
-      <code>ac.fanSpeed</code> low, mid, high or night. Omitted fields keep their current value. A
-      room target below 5 °C or null switches the heating off; a mode without a target uses the
-      default. The request is validated and refused with an error if anything is wrong; nothing
-      reaches the bus until it is merged into the settings the CP Plus itself last pushed, so a
-      command sent before any settings have been seen is refused too.
-      <code>{"command":"enable-tx"}</code> re-runs the collision guard after transmission was
-      disabled.
+{ "heating": { "on": true, "mode": "eco", "target": 19 } }
+{ "water": { "mode": "hot" } }
+{ "ac": { "on": true, "mode": "cool", "fan": "low", "target": 22 } }</pre>
+      Any of the three sections, each with only what should change. <code>heating.mode</code> is
+      off, eco, high or boost (the fan level) and <code>heating.target</code> 5–30 °C or null;
+      <code>water.mode</code> is off, eco (40 °C), hot (60 °C) or boost; <code>ac.mode</code> is
+      off, vent, cool, hot or auto, <code>ac.fan</code> low, mid, high or night and
+      <code>ac.target</code> 16–30 °C. <code>on: true</code> without a mode keeps the mode already
+      running, or switches on in eco (heating) or auto (AC); <code>on: false</code> is the mode off.
+      A target alone switches the heating on at that temperature.
+      <b>Heating and air conditioning switch each other off</b> in the same command, unless the
+      option is unticked; hot water is independent of both. The request is validated and refused
+      with an error if anything is wrong; nothing reaches the bus until it is merged into the
+      settings the CP Plus itself last pushed, so a command sent before any settings have been seen
+      is refused too. <code>{"command":"enable-tx"}</code> re-runs the collision guard after
+      transmission was disabled.
     </dd>
   </dl>
 
@@ -227,9 +247,16 @@
         <dd><code>truma/state</code></dd>
         <dt>payload <span class="property-type">object</span></dt>
         <dd>
-          <code>settings</code> (authoritative, from the status buffers), <code>ac</code>,
-          <code>display</code> (what the panel shows), <code>unknown</code> and <code>meta</code>.
-          <code>meta</code> also carries <code>mode</code>, <code>txEnabled</code> and
+          <code>control</code> is the heater as something to control, flat and in the vocabulary of
+          the input: <code>heating</code> {on, mode, target, current, active},
+          <code>water</code> {mode, target, current, active}, <code>ac</code> {on, mode, fan,
+          target, current, active}, <code>fault</code> {code, active}, <code>bus</code> {live,
+          settingsKnown, txEnabled, …} and <code>pending</code>, the command in flight while the CP
+          Plus takes its half-minute to confirm it. <code>active</code> means heating right now,
+          from the one panel status that only ever shows for room heating. Beneath it, the state as
+          the bus carries it: <code>settings</code> (authoritative, from the status buffers),
+          <code>ac</code>, <code>display</code> (what the panel shows), <code>unknown</code> and
+          <code>meta</code>, which also carries <code>mode</code>, <code>txEnabled</code> and
           <code>persistedAgeMs</code> - non-null while the values shown are the last known from
           before a restart and no live data has arrived yet. Values are <code>null</code> until the
           bus has said what they are, so "off" and "not yet known" stay distinguishable.
@@ -253,11 +280,15 @@
         <dt>payload <span class="property-type">object</span></dt>
         <dd>
           The life of a command: <code>id</code>, <code>phase</code>, <code>detail</code>,
-          <code>counters</code> and the original <code>requested</code> payload. Phases run planned
-          → uploading → awaiting-ack → acked → <b>confirmed</b> when the CP Plus reports the values
-          that were sent; or <code>rejected-by-panel</code>, <code>unconfirmed</code>,
-          <code>stalled</code>, <code>failed</code> or <code>cancelled</code>. The message carries
-          the properties of the input message that asked, so a flow can correlate them.
+          <code>counters</code>, the original <code>requested</code> payload and its
+          <code>intent</code>, <code>effective</code> (what is actually written, once planned - the
+          policy may have added the other appliance switching off, listed in <code>applied</code>),
+          <code>terminal</code> and <code>ok</code> (true only for confirmed; null until a verdict).
+          Phases run planned → uploading → awaiting-ack → acked → <b>confirmed</b> when the CP Plus
+          reports the values that were sent; or <code>rejected-by-panel</code>,
+          <code>unconfirmed</code>, <code>stalled</code>, <code>failed</code> or
+          <code>cancelled</code>. The message carries the properties of the input message that
+          asked, so a flow can correlate them.
         </dd>
       </dl>
     </li>

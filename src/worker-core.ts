@@ -177,6 +177,7 @@ export class WorkerCore {
       defaultTargetTempRoom: options.defaultTargetTempRoom,
       commandTimeoutMs: options.commandTimeoutMs,
       seedMaxAgeMs: options.seedMaxAgeMs,
+      exclusivity: options.exclusivity,
     });
 
     const openPort = (o: PortOptions): SerialLike => {
@@ -343,6 +344,8 @@ export class WorkerCore {
             phase: n.phase,
             detail: n.detail,
             counters: n.counters,
+            effective: n.effective,
+            applied: n.applied,
           });
           break;
         case 'echo-ok':

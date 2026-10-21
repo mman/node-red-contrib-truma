@@ -446,31 +446,39 @@ describe('parseInput', () => {
   it('recognises the command forms', () => {
     expect(parseInput('enable-tx')).toEqual({ kind: 'enable-tx' });
     expect(parseInput({ command: 'enable-tx' })).toEqual({ kind: 'enable-tx' });
-    expect(parseInput({ heatingMode: 'eco', targetTempRoom: 19 })).toEqual({
+    expect(parseInput({ heating: { mode: 'eco', target: 19 } })).toEqual({
       kind: 'command',
-      input: { heatingMode: 'eco', targetTempRoom: 19 },
+      intent: { heating: { mode: 'eco', target: 19 } },
     });
     expect(parseInput({ ac: { mode: 'vent' } })).toEqual({
       kind: 'command',
-      input: { ac: { mode: 'vent' } },
+      intent: { ac: { mode: 'vent' } },
     });
   });
 
   it('refuses anything it does not understand, with a reason', () => {
-    expect(parseInput('warmer')).toMatchObject({ kind: 'invalid' });
+    expect(parseInput('warmer')).toMatchObject({
+      kind: 'invalid',
+      error: expect.stringContaining('{"heating":'),
+    });
     expect(parseInput(42)).toMatchObject({ kind: 'invalid' });
     expect(parseInput({ command: 'reboot' })).toMatchObject({ kind: 'invalid' });
     expect(parseInput({ temperature: 19 })).toMatchObject({
       kind: 'invalid',
       error: expect.stringContaining('temperature'),
     });
-    expect(parseInput({ heatingMode: 'eco', extra: 1 })).toMatchObject({
+    expect(parseInput({ heating: { mode: 'eco' }, extra: 1 })).toMatchObject({
       kind: 'invalid',
       error: expect.stringContaining('extra'),
     });
     expect(parseInput({ ac: 'cool' })).toMatchObject({
       kind: 'invalid',
       error: expect.stringContaining('ac must'),
+    });
+    // The planner's own field names are not a second vocabulary.
+    expect(parseInput({ heatingMode: 'eco', targetTempRoom: 19 })).toMatchObject({
+      kind: 'invalid',
+      error: expect.stringContaining('heatingMode'),
     });
   });
 });
@@ -491,6 +499,13 @@ describe('readSettings modes', () => {
     });
     expect(readSettings({ ...base, mode: 'dry-run' })).toMatchObject({ effectiveMode: 'dry-run' });
     expect(readSettings({ ...base, mode: 'loud' })).toMatchObject({ effectiveMode: 'passive' });
+  });
+
+  it('keeps heating and air conditioning exclusive unless told otherwise', () => {
+    const base = { id: 'x', type: 'truma-inetbox', z: '', name: '' };
+    expect(readSettings(base).exclusivity).toBe(true);
+    expect(readSettings({ ...base, exclusivity: false }).exclusivity).toBe(false);
+    expect(readSettings({ ...base, exclusivity: 'false' }).exclusivity).toBe(false);
   });
 });
 
@@ -516,7 +531,7 @@ describe('truma-inetbox node in dry-run and active modes', () => {
     const errors: string[] = [];
     n1.on('call:error', ((call: { args: unknown[] }) =>
       errors.push(String(call.args[0]))) as never);
-    n1.receive({ payload: { heatingMode: 'eco' } });
+    n1.receive({ payload: { heating: { mode: 'eco' } } });
     await waitFor(() => errors.find((e) => e.includes('passive mode')));
   });
 
@@ -542,6 +557,7 @@ describe('truma-inetbox node in dry-run and active modes', () => {
     await helper.load(registerTrumaInetbox, flow({ ...fast, mode: 'active', confirmActive: true }));
     const n1 = helper.getNode('n1');
     const commands = received(helper.getNode('commands'));
+    const states = received(helper.getNode('state'));
     const statuses = trackStatus(n1);
     await waitFor(() => (rw[0]?.isOpen ? true : undefined));
     const port = rw[0] as FakeWritablePort;
@@ -559,16 +575,34 @@ describe('truma-inetbox node in dry-run and active modes', () => {
     // The CP Plus pushes its settings; now a command can be merged into them.
     expect(toHexBytes((await master.pushSettings())!)).toBe('03 01 fb ff ff ff ff ff 00');
     n1.receive({
-      payload: { targetTempRoom: 19, heatingMode: 'eco', targetTempWater: 40 },
+      payload: { heating: { on: true, target: 19 }, water: { mode: 'eco' } },
       tag: 'from-flow',
     });
     await waitFor(() => commands.find((m) => (m.payload as { phase: string }).phase === 'planned'));
     expect(commands[0]).toMatchObject({ topic: 'truma/command', tag: 'from-flow' });
-    expect((commands[0]!.payload as { requested: unknown }).requested).toEqual({
-      targetTempRoom: 19,
-      heatingMode: 'eco',
-      targetTempWater: 40,
+    const planned = commands[0]!.payload as Record<string, unknown>;
+    // What was asked, both as sent and as resolved: "on" kept the eco the
+    // heater was already running in, and the policy added nothing, since
+    // no air conditioner had reported in.
+    expect(planned.requested).toEqual({
+      heating: { on: true, target: 19 },
+      water: { mode: 'eco' },
     });
+    expect(planned.intent).toEqual({ heating: { on: true, target: 19 }, water: { mode: 'eco' } });
+    expect(planned.effective).toEqual({
+      heatingMode: 'eco',
+      targetTempRoom: 19,
+      targetTempWater: 'eco',
+    });
+    expect(planned).toMatchObject({ applied: [], terminal: false, ok: null });
+    // And the state shows the command as pending meanwhile.
+    const pendingState = states.findLast(
+      (m) => (m.payload as { control: { pending: unknown } }).control.pending !== null,
+    );
+    expect(pendingState).toBeDefined();
+    expect(
+      (pendingState!.payload as { control: { pending: { intent: unknown } } }).control.pending,
+    ).toMatchObject({ intent: { heating: { on: true, target: 19 } } });
 
     expect(toHexBytes((await master.poll18())!)).toBe('ff ff ff ff ff ff ff ff 27');
     for (let k = 0; k < 4; k++) {
@@ -586,9 +620,22 @@ describe('truma-inetbox node in dry-run and active modes', () => {
     );
     const phases = commands.map((m) => (m.payload as { phase: string }).phase);
     expect(phases).toContain('uploading');
+    expect(phases).toContain('awaiting-ack');
     expect(phases).toContain('acked');
     expect(phases.at(-1)).toBe('confirmed');
+    expect(commands.at(-1)!.payload).toMatchObject({ terminal: true, ok: true });
     expect(statuses.some((s) => s.text?.includes('active'))).toBe(true);
+    // Once confirmed, nothing is pending and the control view shows the result.
+    await waitFor(() => {
+      const last = states.at(-1)!.payload as {
+        control: { pending: unknown; heating: { on: boolean; target: number } };
+      };
+      return last.control.pending === null && last.control.heating.on ? true : undefined;
+    });
+    const control = (states.at(-1)!.payload as { control: { heating: unknown; water: unknown } })
+      .control;
+    expect(control.heating).toMatchObject({ on: true, mode: 'eco', target: 19 });
+    expect(control.water).toMatchObject({ mode: 'eco', target: 40 });
   }, 15_000);
 
   it('remembers the last known state across a redeploy when asked to', async () => {

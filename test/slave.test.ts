@@ -416,6 +416,68 @@ describe('TrumaSlave command lifecycle', () => {
     expect(h.slave.tick(52_000)).toEqual([{ kind: 'bus-quiet', sinceTMs: 31_000 }]);
   });
 
+  describe('keeps heating and air conditioning exclusive', () => {
+    // Frame 0x17 as the air conditioner reports it: sensor 24 °C, set to
+    // 22 °C, fan low, mode cool - and the same unit switched off.
+    const AC_COOLING = wireFrame(
+      LIN_ID.AC_STATUS,
+      [0x9a, 0x0b, 0x86, 0x0b, 0x71, 0x05, 0x00, 0xff],
+    );
+    const AC_OFF = wireFrame(LIN_ID.AC_STATUS, [0x9a, 0x0b, 0x00, 0x00, 0x70, 0x00, 0x00, 0xff]);
+    const planned = (h: ReturnType<typeof harness>) =>
+      h.notices.find((n) => n.kind === 'command' && n.phase === 'planned');
+
+    it('switches the air conditioner off when the heating is switched on over it', () => {
+      const h = harness();
+      h.seed(0, { heating_mode: 0, target_temp_room: 0 });
+      h.feed(AC_COOLING, 100);
+      expect(h.queue('a', { heatingMode: 'eco', targetTempRoom: 19 }, 200).ok).toBe(true);
+      const p = planned(h);
+      expect(p).toMatchObject({
+        effective: { heatingMode: 'eco', targetTempRoom: 19, ac: { mode: 'off' } },
+        applied: ['air conditioning off'],
+      });
+      expect(p && p.kind === 'command' && p.detail).toContain('"acMode":"off"');
+      expect(p && p.kind === 'command' && p.detail).toContain('also air conditioning off');
+    });
+
+    it('switches the heating off when the air conditioner is switched on over it', () => {
+      const h = harness();
+      h.seed(0); // eco, 21.5 °C
+      h.feed(AC_OFF, 100);
+      expect(h.queue('a', { ac: { mode: 'vent', fanSpeed: 'low' } }, 200).ok).toBe(true);
+      const p = planned(h);
+      expect(p).toMatchObject({
+        effective: { ac: { mode: 'vent', fanSpeed: 'low' }, heatingMode: 'off' },
+        applied: ['heating off'],
+      });
+      // Turning the heating off makes it a heating command: four buffers, not two.
+      expect(p && p.kind === 'command' && p.detail).toContain('4 buffer(s)');
+    });
+
+    it('unless told not to', () => {
+      const h = harness({ exclusivity: false });
+      h.seed(0);
+      h.feed(AC_OFF, 100);
+      expect(h.queue('a', { ac: { mode: 'vent', fanSpeed: 'low' } }, 200).ok).toBe(true);
+      const p = planned(h);
+      expect(p).toMatchObject({
+        effective: { ac: { mode: 'vent', fanSpeed: 'low' } },
+        applied: [],
+      });
+      expect(p && p.kind === 'command' && p.detail).toContain('2 buffer(s)');
+    });
+
+    it('refuses a request for both at once', () => {
+      const h = harness();
+      h.seed(0);
+      h.feed(AC_OFF, 100);
+      const r = h.queue('a', { heatingMode: 'high', ac: { mode: 'cool' } }, 200);
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.errors[0]).toContain('cannot both be on');
+    });
+  });
+
   it('can be aborted from outside, failing the command and dropping its frames', () => {
     const h = harness();
     h.seed(0);

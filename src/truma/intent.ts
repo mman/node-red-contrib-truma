@@ -1,0 +1,190 @@
+/**
+ * What a flow asks for, in the words a person would use.
+ *
+ * The planner (command.ts) speaks protocol: a room target in °C or null, a
+ * heating mode that is really a fan level, hot water as one of four numbers.
+ * A flow driving this from a thermostat tile or a switch on a dashboard
+ * thinks in "heating on", "water hot", "AC off". This module is the
+ * translation, and the only shape the node and the CLI accept:
+ *
+ *   { "heating": { "on": true, "mode": "eco", "target": 19 } }
+ *   { "water":   { "mode": "hot" } }
+ *   { "ac":      { "on": true, "mode": "cool", "fan": "low", "target": 22 } }
+ *
+ * `on` is a shorthand that needs the current values to resolve - "on" keeps
+ * the mode the appliance already runs in, and only falls back to a default
+ * when it was off - so resolution takes them as an argument.
+ *
+ * Pure: a payload in, an intent or a reason out.
+ */
+
+import type {
+  AcFanLabel,
+  AcModeLabel,
+  HeatingModeLabel,
+  TrumaCommandInput,
+  WaterLabel,
+} from './command.js';
+
+export interface Intent {
+  heating?: { on?: boolean; mode?: HeatingModeLabel; target?: number | null };
+  water?: { mode?: WaterLabel };
+  ac?: { on?: boolean; mode?: AcModeLabel; fan?: AcFanLabel; target?: number | null };
+}
+
+export type ParsedIntent = { ok: true; intent: Intent } | { ok: false; error: string };
+
+export const HEATING_MODES: readonly HeatingModeLabel[] = ['off', 'eco', 'high', 'boost'];
+export const WATER_MODES: readonly WaterLabel[] = ['off', 'eco', 'hot', 'boost'];
+export const AC_MODES: readonly AcModeLabel[] = ['off', 'vent', 'cool', 'hot', 'auto'];
+export const AC_FANS: readonly AcFanLabel[] = ['low', 'mid', 'high', 'night'];
+
+const SECTIONS = ['heating', 'water', 'ac'] as const;
+type Section = (typeof SECTIONS)[number];
+const FIELDS: Readonly<Record<Section, readonly string[]>> = {
+  heating: ['on', 'mode', 'target'],
+  water: ['mode'],
+  ac: ['on', 'mode', 'fan', 'target'],
+};
+
+/** For error messages and help text: the smallest useful command. */
+export const INTENT_EXAMPLE = '{"heating":{"on":true,"target":19}}';
+
+/** The modes an appliance runs in, as the state reports them; null when unknown. */
+export interface CurrentModes {
+  heating: HeatingModeLabel | null;
+  ac: AcModeLabel | null;
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function checkEnum<T extends string>(
+  path: string,
+  value: unknown,
+  allowed: readonly T[],
+): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value === 'string' && (allowed as readonly string[]).includes(value)) return undefined;
+  return `${path} must be one of ${allowed.join(', ')}; got ${JSON.stringify(value)}`;
+}
+
+function checkOn(path: string, value: unknown): string | undefined {
+  if (value === undefined || typeof value === 'boolean') return undefined;
+  return `${path} must be true or false; got ${JSON.stringify(value)}`;
+}
+
+function checkTarget(path: string, value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === 'number' && Number.isFinite(value)) return undefined;
+  return `${path} must be a number of °C or null; got ${JSON.stringify(value)}`;
+}
+
+/**
+ * Read an intent out of a payload. Shape and vocabulary are checked here, so
+ * a mistyped request fails on the input with a reason; ranges and the merge
+ * into the current settings are the planner's, and fail on the command output.
+ */
+export function parseIntent(payload: unknown): ParsedIntent {
+  if (!isRecord(payload)) {
+    return {
+      ok: false,
+      error: `payload must be an object such as ${INTENT_EXAMPLE}, got ${
+        payload === null ? 'null' : Array.isArray(payload) ? 'an array' : typeof payload
+      }`,
+    };
+  }
+  const keys = Object.keys(payload);
+  const unknown = keys.filter((k) => !(SECTIONS as readonly string[]).includes(k));
+  if (unknown.length > 0) {
+    return {
+      ok: false,
+      error: `unknown field(s) ${unknown.join(', ')}; expected only ${SECTIONS.join(', ')}`,
+    };
+  }
+  if (keys.length === 0) {
+    return { ok: false, error: `nothing to set; expected one of ${SECTIONS.join(', ')}` };
+  }
+
+  const intent: Intent = {};
+  let fields = 0;
+  for (const section of SECTIONS) {
+    const value = payload[section];
+    if (value === undefined) continue;
+    if (!isRecord(value)) {
+      return { ok: false, error: `${section} must be an object; got ${JSON.stringify(value)}` };
+    }
+    const bad = Object.keys(value).filter((k) => !FIELDS[section].includes(k));
+    if (bad.length > 0) {
+      return {
+        ok: false,
+        error: `unknown field(s) ${bad.map((k) => `${section}.${k}`).join(', ')}; expected only ${FIELDS[section].map((k) => `${section}.${k}`).join(', ')}`,
+      };
+    }
+    if (Object.keys(value).length === 0) {
+      return { ok: false, error: `nothing to set in ${section}` };
+    }
+    fields += Object.keys(value).length;
+
+    const problems = [
+      checkOn(`${section}.on`, value.on),
+      section === 'heating' ? checkEnum('heating.mode', value.mode, HEATING_MODES) : undefined,
+      section === 'water' ? checkEnum('water.mode', value.mode, WATER_MODES) : undefined,
+      section === 'ac' ? checkEnum('ac.mode', value.mode, AC_MODES) : undefined,
+      section === 'ac' ? checkEnum('ac.fan', value.fan, AC_FANS) : undefined,
+      checkTarget(`${section}.target`, value.target),
+    ].filter((p): p is string => p !== undefined);
+    if (problems.length > 0) return { ok: false, error: problems.join('; ') };
+
+    // "on: true, mode: off" asks for two things at once; refuse rather than pick.
+    if (value.on === true && value.mode === 'off') {
+      return { ok: false, error: `${section}.on is true but ${section}.mode is off` };
+    }
+    if (value.on === false && value.mode !== undefined && value.mode !== 'off') {
+      return { ok: false, error: `${section}.on is false but ${section}.mode is ${value.mode}` };
+    }
+    (intent as Record<string, unknown>)[section] = { ...value };
+  }
+  if (fields === 0)
+    return { ok: false, error: `nothing to set; expected one of ${SECTIONS.join(', ')}` };
+  return { ok: true, intent };
+}
+
+/**
+ * Resolve an intent into what the planner takes.
+ *
+ * `on: true` without a mode keeps the current mode when the appliance is
+ * already running, and switches it on in `eco` (heating) or `auto` (AC) when
+ * it was off. `on: false` is simply the mode `off`; anything else given
+ * alongside it is dropped, since the planner zeroes it anyway. A target on
+ * its own passes through: the planner already treats a room target alone as
+ * "switch on at this temperature".
+ */
+export function toCommandInput(intent: Intent, current: CurrentModes): TrumaCommandInput {
+  const out: TrumaCommandInput = {};
+  const h = intent.heating;
+  if (h) {
+    if (h.on === false) out.heatingMode = 'off';
+    else {
+      if (h.mode !== undefined) out.heatingMode = h.mode;
+      else if (h.on === true)
+        out.heatingMode = current.heating && current.heating !== 'off' ? current.heating : 'eco';
+      if (h.target !== undefined) out.targetTempRoom = h.target;
+    }
+  }
+  if (intent.water?.mode !== undefined) out.targetTempWater = intent.water.mode;
+  const a = intent.ac;
+  if (a) {
+    const ac: NonNullable<TrumaCommandInput['ac']> = {};
+    if (a.on === false) ac.mode = 'off';
+    else {
+      if (a.mode !== undefined) ac.mode = a.mode;
+      else if (a.on === true) ac.mode = current.ac && current.ac !== 'off' ? current.ac : 'auto';
+      if (a.fan !== undefined) ac.fanSpeed = a.fan;
+      if (a.target !== undefined) ac.targetTemp = a.target;
+    }
+    out.ac = ac;
+  }
+  return out;
+}

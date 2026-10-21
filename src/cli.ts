@@ -27,7 +27,8 @@ import { TRUMA_NAD } from './truma/decoder.js';
 import { KNOWN_IDS, LIN_ID } from './lin/pid.js';
 import { WorkerCore } from './worker-core.js';
 import type { FromWorker, WorkerMode } from './worker-protocol.js';
-import type { TrumaCommandInput } from './truma/command.js';
+import type { AcModeLabel, HeatingModeLabel, TrumaCommandInput } from './truma/command.js';
+import { parseIntent, toCommandInput, type Intent } from './truma/intent.js';
 import { tempFromCode } from './truma/conversions.js';
 
 export interface CliIO {
@@ -77,7 +78,8 @@ Emulation (the only command that can transmit)
       --duties <d>          all (default) | 18: answer only the data-pending poll
       --delay-ms <n>        Delay every answer by this much - the latency experiment
       --write <json>        Once armed and seeded, send this command, e.g.
-                            '{"heatingMode":"eco","targetTempRoom":19}'
+                            '{"heating":{"on":true,"mode":"eco","target":19}}'
+                            or '{"water":{"mode":"hot"}}' or '{"ac":{"on":false}}'
       --noop-write          Once seeded, re-send the current settings unchanged
       --capture <file.lin>  Record received and transmitted bytes while emulating
 
@@ -826,18 +828,25 @@ async function cmdEmulate(options: Options, io: CliIO): Promise<number> {
     io.err('--i-removed-the-inetbox, or use --mode dry-run to see what would be sent.');
     return 2;
   }
-  let input: TrumaCommandInput | undefined;
+  let intent: Intent | undefined;
   if (options.write !== undefined) {
+    let parsed: unknown;
     try {
-      input = JSON.parse(options.write) as TrumaCommandInput;
+      parsed = JSON.parse(options.write);
     } catch (err) {
       io.err(
         `--write wants JSON, got "${options.write}": ${err instanceof Error ? err.message : err}`,
       );
       return 2;
     }
+    const read = parseIntent(parsed);
+    if (!read.ok) {
+      io.err(`--write: ${read.error}`);
+      return 2;
+    }
+    intent = read.intent;
   }
-  if ((input || options.noopWrite) && options.mode !== 'active') {
+  if ((intent || options.noopWrite) && options.mode !== 'active') {
     io.err(
       '--write and --noop-write need --mode active; in dry-run the command would never be asked for',
     );
@@ -960,9 +969,17 @@ async function cmdEmulate(options: Options, io: CliIO): Promise<number> {
     if (commandSent || options.mode !== 'active' || !armed) return;
     const seed = core.slave.currentSeed;
     if (!seed || seed.status.length === 0) return;
-    let toSend = input;
+    const settings = lastState?.state.settings ?? core.currentState.settings;
+    // The shorthands resolve against what is running now, not at parse time.
+    let toSend: TrumaCommandInput | undefined = intent
+      ? toCommandInput(intent, {
+          heating: (settings.heatingMode?.label as HeatingModeLabel | undefined) ?? null,
+          ac:
+            ((lastState?.state.ac ?? core.currentState.ac).mode?.label as
+              AcModeLabel | undefined) ?? null,
+        })
+      : undefined;
     if (!toSend && options.noopWrite) {
-      const settings = lastState?.state.settings ?? core.currentState.settings;
       toSend = {
         targetTempRoom: settings.targetTempRoom,
         heatingMode: (settings.heatingMode?.label as TrumaCommandInput['heatingMode']) ?? 'off',

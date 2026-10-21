@@ -26,6 +26,7 @@ import { COMMAND_STATUS } from './fields.js';
 import {
   describeValues,
   planUploads,
+  seedValues,
   uploadBuffer,
   validateCommand,
   type TrumaCommandInput,
@@ -33,6 +34,7 @@ import {
   type ValidatedCommand,
   type WriteSeed,
 } from './command.js';
+import { applyExclusivity, policyCurrent } from './policy.js';
 import {
   ASSIGN_NAD_ACK,
   DATA_PENDING_IDLE,
@@ -76,7 +78,17 @@ export type CommandPhase =
   | 'cancelled';
 
 export type SlaveNotice =
-  | { kind: 'command'; id: string; phase: CommandPhase; detail: string; counters?: number[] }
+  | {
+      kind: 'command';
+      id: string;
+      phase: CommandPhase;
+      detail: string;
+      counters?: number[];
+      /** On `planned`: what will actually be written, after the policy. */
+      effective?: TrumaCommandInput;
+      /** On `planned`: what the policy added, in words. */
+      applied?: string[];
+    }
   | { kind: 'echo-ok'; tag: string; latencyMs: number; fromHeaderMs: number | null }
   | { kind: 'echo-mismatch'; tag: string; sent: Uint8Array; received: Uint8Array }
   | { kind: 'echo-missing'; tag: string }
@@ -84,6 +96,8 @@ export type SlaveNotice =
   | { kind: 'stale-dropped'; tag: string; ageMs: number }
   | { kind: 'bus-quiet'; sinceTMs: number }
   | { kind: 'seed'; statusTMs: number };
+
+export type CommandNotice = Extract<SlaveNotice, { kind: 'command' }>;
 
 export interface SlaveOptions {
   /** Upload the box's full sequence, or inetbox.py's single buffer. */
@@ -105,6 +119,8 @@ export interface SlaveOptions {
   defaultTargetTempRoom?: number;
   seedMaxAgeMs?: number;
   acSeedMaxAgeMs?: number;
+  /** Keep heating and air conditioning mutually exclusive; see policy.ts. */
+  exclusivity?: boolean;
 }
 
 export const RESPONSE_MAX_AGE_MS = 1_000;
@@ -197,6 +213,7 @@ export class TrumaSlave {
       defaultTargetTempRoom: options.defaultTargetTempRoom ?? 18,
       seedMaxAgeMs: options.seedMaxAgeMs ?? 180_000,
       acSeedMaxAgeMs: options.acSeedMaxAgeMs ?? 10_000,
+      exclusivity: options.exclusivity ?? true,
     };
   }
 
@@ -419,7 +436,19 @@ export class TrumaSlave {
     input: TrumaCommandInput,
     tMs: number,
   ): { ok: true; notices: SlaveNotice[] } | { ok: false; errors: string[] } {
-    const checked = validateCommand(input, this.seedIfUsable(), {
+    const seed = this.seedIfUsable();
+    // The policy runs here, against the seed, because the seed is the one
+    // authoritative picture of what is running - and the very thing the write
+    // is about to be merged into, so the two cannot disagree.
+    let effective = input;
+    let applied: string[] = [];
+    if (this.options.exclusivity && seed) {
+      const policed = applyExclusivity(input, policyCurrent(seedValues(seed)));
+      if (!policed.ok) return { ok: false, errors: [policed.error] };
+      effective = policed.input;
+      applied = policed.applied;
+    }
+    const checked = validateCommand(effective, seed, {
       tMs,
       defaultTargetTempRoom: this.options.defaultTargetTempRoom,
       seedMaxAgeMs: this.options.seedMaxAgeMs,
@@ -447,13 +476,16 @@ export class TrumaSlave {
       inFlight: 0,
       sawPushAfterSend: false,
     };
-    notices.push(
-      this.setPhase(
+    notices.push({
+      ...this.setPhase(
         this.current,
         'planned',
-        `${this.current.uploads.length} buffer(s) to upload: ${JSON.stringify(describeValues(checked.command.values))}`,
+        `${this.current.uploads.length} buffer(s) to upload: ${JSON.stringify(describeValues(checked.command.values))}` +
+          (applied.length > 0 ? `; also ${applied.join(', ')}` : ''),
       ),
-    );
+      effective,
+      applied,
+    });
     return { ok: true, notices };
   }
 
@@ -757,7 +789,7 @@ export class TrumaSlave {
     return [];
   }
 
-  private setPhase(c: InFlightCommand, phase: CommandPhase, detail: string): SlaveNotice {
+  private setPhase(c: InFlightCommand, phase: CommandPhase, detail: string): CommandNotice {
     c.phase = phase;
     return { kind: 'command', id: c.id, phase, detail, counters: [...c.counters] };
   }
