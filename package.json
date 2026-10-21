@@ -32,7 +32,8 @@
   "node-red": {
     "version": ">=3.0.0",
     "nodes": {
-      "truma-inetbox": "dist/truma-inetbox.js"
+      "truma-inetbox": "dist/truma-inetbox.js",
+      "truma-homekit": "dist/truma-homekit.js"
     }
   },
   "scripts": {

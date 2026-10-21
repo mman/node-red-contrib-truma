@@ -1,0 +1,176 @@
+<script type="text/javascript">
+  RED.nodes.registerType('truma-homekit', {
+    category: 'Truma',
+    color: '#e8a33d',
+    defaults: {
+      name: { value: '' },
+      role: { value: 'room-thermostat', required: true },
+      defaultTarget: { value: 18, validate: RED.validators.number() },
+      acceptUnsessioned: { value: false },
+      revertAfterMs: { value: 240000, validate: RED.validators.number() },
+    },
+    inputs: 1,
+    outputs: 2,
+    inputLabels: 'truma state + commands, HomeKit changes',
+    outputLabels: ['to the HomeKit service', 'to the truma node'],
+    icon: 'bridge.svg',
+    paletteLabel: 'truma homekit',
+    label: function () {
+      return this.name || 'homekit ' + (this.role || '');
+    },
+    oneditprepare: function () {
+      const roles = [
+        ['room-thermostat', 'Room — Thermostat (off/heat, 5–30 °C)'],
+        ['room-fan', 'Room — Fan, linked: heating level eco/high/boost'],
+        ['water-thermostat', 'Water — Thermostat (off/heat, 40/60 °C)'],
+        ['water-boost', 'Water — Switch, linked: boost'],
+        ['ac-heatercooler', 'AC — Heater Cooler (auto/heat/cool, fan, 16–30 °C)'],
+        ['ac-fan', 'AC — Fan, linked: ventilation and fan speed'],
+        ['sensor-room', 'Sensor — room temperature'],
+        ['sensor-water', 'Sensor — water temperature'],
+        ['sensor-ac', 'Sensor — air conditioner temperature'],
+      ];
+      const select = $('#node-input-role');
+      for (const [value, label] of roles) select.append($('<option>').val(value).text(label));
+      select.val(this.role || 'room-thermostat');
+      const show = () => {
+        const role = select.val();
+        $('#truma-homekit-default-row').toggle(role === 'room-thermostat' || role === 'room-fan');
+        $.getJSON('truma-homekit/roles', (list) => {
+          const entry = list.find((e) => e.role === role);
+          if (!entry) return;
+          $('#truma-homekit-service').text(
+            entry.service + (entry.parent ? ' (linked to the ' + entry.parent + ' service)' : ''),
+          );
+          $('#truma-homekit-properties').val(JSON.stringify(entry.properties));
+        });
+      };
+      select.on('change', show);
+      show();
+      $('#truma-homekit-copy').on('click', () => {
+        const text = $('#truma-homekit-properties').val();
+        if (navigator.clipboard) navigator.clipboard.writeText(text);
+        RED.notify('Copied. Paste it into the service node\'s "Characteristic Properties".');
+      });
+    },
+  });
+</script>
+
+<script type="text/html" data-template-name="truma-homekit">
+  <div class="form-row">
+    <label for="node-input-name"><i class="fa fa-tag"></i> Name</label>
+    <input type="text" id="node-input-name" placeholder="Name" />
+  </div>
+  <div class="form-row">
+    <label for="node-input-role"><i class="fa fa-home"></i> Role</label>
+    <select id="node-input-role" style="width: 70%"></select>
+  </div>
+  <div class="form-row">
+    <label style="width: auto"><i class="fa fa-cube"></i> Service</label>
+    <span id="truma-homekit-service" style="color: #888"></span>
+  </div>
+  <div class="form-row">
+    <label for="truma-homekit-properties" style="width: auto"
+      ><i class="fa fa-sliders"></i> Characteristic Properties for the service node</label
+    >
+    <div style="display: flex; gap: 8px; align-items: flex-start">
+      <textarea
+        id="truma-homekit-properties"
+        readonly
+        rows="3"
+        style="flex: 1; font-family: monospace; font-size: 11px"
+      ></textarea>
+      <button type="button" id="truma-homekit-copy" class="red-ui-button">Copy</button>
+    </div>
+    <div style="color: #888; margin-top: 4px">
+      Paste this into the homekit-service node's "Characteristic Properties". It limits the Home app
+      to what the heater can do: off and heat only, 5–30 °C, 40 or 60 for the water.
+    </div>
+  </div>
+  <div class="form-row" id="truma-homekit-default-row">
+    <label for="node-input-defaultTarget"><i class="fa fa-thermometer-half"></i> Default</label>
+    <input type="text" id="node-input-defaultTarget" style="width: 60px" />
+    <span style="margin-left: 8px; color: #888"
+      >°C shown, and switched on at, before any has been seen</span
+    >
+  </div>
+  <div class="form-row">
+    <label for="node-input-revertAfterMs"><i class="fa fa-undo"></i> Revert after</label>
+    <input type="text" id="node-input-revertAfterMs" style="width: 90px" />
+    <span style="margin-left: 8px; color: #888"
+      >ms without a verdict before a change is taken back</span
+    >
+  </div>
+  <div class="form-row">
+    <label for="node-input-acceptUnsessioned" style="width: auto"
+      ><i class="fa fa-flask"></i> Accept changes that did not come from the Home app</label
+    >
+    <input
+      type="checkbox"
+      id="node-input-acceptUnsessioned"
+      style="display: inline-block; width: auto; vertical-align: top; margin-left: 8px"
+    />
+    <div style="color: #888; margin-top: 4px">
+      For testing with an inject node. Off, only messages carrying a HAP session are acted on.
+    </div>
+  </div>
+</script>
+
+<script type="text/html" data-help-name="truma-homekit">
+  <p>
+    One HomeKit service's worth of the Truma heater, for
+    <code>node-red-contrib-homekit-bridged</code>. Nine roles, one node each; together they make
+    three accessories and three sensors.
+  </p>
+
+  <h3>Wiring</h3>
+  <p>
+    Into this node's input: the <b>truma</b> node's state output (1) and command output (3), and the
+    <b>homekit-service</b> node's output. Output 1 goes to the service node's input; output 2 goes
+    to the truma node's input. The same truma outputs feed every adapter.
+  </p>
+
+  <h3>Roles</h3>
+  <dl class="message-properties">
+    <dt>room-thermostat <span class="property-type">Thermostat</span></dt>
+    <dd>Off or heat, 5–30 °C. Shows the room temperature; "heating" while the room is heated.</dd>
+    <dt>room-fan <span class="property-type">Fanv2, linked</span></dt>
+    <dd>
+      The heating level as a speed: 33 % eco, 67 % high, 100 % boost. Off switches the heating off.
+    </dd>
+    <dt>water-thermostat <span class="property-type">Thermostat</span></dt>
+    <dd>Off or heat, 40 °C (eco) or 60 °C (hot). Shows the boiler temperature.</dd>
+    <dt>water-boost <span class="property-type">Switch, linked</span></dt>
+    <dd>Boost on; off returns to the level before.</dd>
+    <dt>ac-heatercooler <span class="property-type">HeaterCooler</span></dt>
+    <dd>Auto, heat or cool, 16–30 °C, fan 25 % night / 50 % low / 75 % mid / 100 % high.</dd>
+    <dt>ac-fan <span class="property-type">Fanv2, linked</span></dt>
+    <dd>On its own, ventilation at the chosen speed; with the unit running, its fan speed.</dd>
+    <dt>
+      sensor-room, sensor-water, sensor-ac <span class="property-type">TemperatureSensor</span>
+    </dt>
+    <dd>
+      The three temperatures. Inactive while the bus is quiet; the Combi sensors show a fault while
+      the panel reports one.
+    </dd>
+  </dl>
+
+  <h3>Setting up the service nodes</h3>
+  <p>
+    Each role's node shows the <b>Characteristic Properties</b> JSON to paste into its service node,
+    with a Copy button. For the linked roles set the service node to <i>not</i> be a parent, leave
+    its bridge empty, and choose the parent role's service node as its parent service.
+  </p>
+
+  <h3>Behaviour</h3>
+  <p>
+    A change from the Home app is shown as done at once and sent to the heater as an intent. The CP
+    Plus confirms within about half a minute; if it refuses, or nothing comes back within the revert
+    time, the real values are shown again and the node warns. Heating and air conditioning switch
+    each other off through the truma node's policy, and the tiles follow.
+  </p>
+  <p>
+    Settings made while something is off - a temperature on a thermostat that is off, the mode of an
+    air conditioner that is not running - are remembered and used when it is switched on.
+  </p>
+</script>

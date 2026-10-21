@@ -1,0 +1,203 @@
+import { describe, expect, it } from 'vitest';
+import {
+  changedValues,
+  effectiveControl,
+  initialState,
+  sameAsLastOut,
+  step,
+  type AdapterMapping,
+  type AdapterState,
+} from '../src/adapters/core.js';
+import { projectIntent, type TrumaControl } from '../src/truma/control.js';
+import { finalControl } from './control-fixtures.js';
+
+/**
+ * The smallest possible outside system: one number in, "value" and "on" out.
+ * Enough to exercise the sequence without any HomeKit or Victron detail.
+ */
+type In = { set?: number; noise?: boolean };
+type Memory = { seen: number };
+const mapping: AdapterMapping<In, Memory> = {
+  ready: (c) => c.bus.settingsKnown,
+  toOut: (c, m) => ({
+    out: { value: c.heating.target ?? 0, on: c.heating.on ?? false },
+    memory: { seen: m.seen + 1 },
+  }),
+  fromIn: (msg, _c, m) =>
+    msg.set === undefined
+      ? { intent: null, memory: m, note: 'nothing asked' }
+      : { intent: { heating: { target: msg.set } }, memory: m },
+  echo: (msg, lastOut) =>
+    msg.set === undefined ? false : sameAsLastOut({ value: msg.set }, lastOut),
+};
+const opts = { revertAfterMs: 1000 };
+
+const idle = finalControl('real-idle-inetbox.lin');
+const heating = projectIntent(idle, { heating: { on: true, mode: 'eco', target: 21 } });
+const unknown: TrumaControl = { ...idle, bus: { ...idle.bus, settingsKnown: false } };
+
+function run(inputs: Parameters<typeof step<In, Memory>>[1][]) {
+  let s: AdapterState<Memory> = initialState({ seen: 0 });
+  const results = [];
+  for (const input of inputs) {
+    const r = step(s, input, mapping, opts);
+    s = r.state;
+    results.push(r);
+  }
+  return { state: s, results, last: results[results.length - 1]! };
+}
+
+describe('adapter core: state in, values out', () => {
+  it('sends everything on the first state and only what changed after', () => {
+    const { results } = run([
+      { kind: 'state', control: idle, tMs: 0 },
+      { kind: 'state', control: idle, tMs: 1 },
+      { kind: 'state', control: heating, tMs: 2 },
+    ]);
+    expect(results[0]!.emit).toEqual({ value: 0, on: false });
+    expect(results[1]!.emit).toBeNull();
+    expect(results[2]!.emit).toEqual({ value: 21, on: true });
+  });
+
+  it('says nothing while the mapping is not ready, and does not take requests', () => {
+    const { results } = run([
+      { kind: 'state', control: unknown, tMs: 0 },
+      { kind: 'integration', message: { set: 19 }, tMs: 1 },
+    ]);
+    expect(results[0]!.emit).toBeNull();
+    expect(results[1]).toMatchObject({
+      emit: null,
+      intent: null,
+      note: expect.stringContaining('no state'),
+    });
+  });
+
+  it('shows the memory the mapping keeps across calls', () => {
+    const { state } = run([
+      { kind: 'state', control: idle, tMs: 0 },
+      { kind: 'state', control: heating, tMs: 1 },
+    ]);
+    expect(state.memory.seen).toBe(2);
+  });
+});
+
+describe('adapter core: a request from outside', () => {
+  it('sends the intent and shows it as done at once', () => {
+    const { last, state } = run([
+      { kind: 'state', control: idle, tMs: 0 },
+      { kind: 'integration', message: { set: 19 }, tMs: 1 },
+    ]);
+    expect(last.intent).toEqual({ heating: { target: 19 } });
+    expect(last.seq).toBe(1);
+    // Optimism: the target alone switches the heating on, and that shows.
+    expect(last.emit).toEqual({ value: 19, on: true });
+    expect(state.local).toMatchObject({ seq: 1, sentTMs: 1 });
+  });
+
+  it('ignores its own values coming back', () => {
+    const { last } = run([
+      { kind: 'state', control: heating, tMs: 0 },
+      { kind: 'integration', message: { set: 21 }, tMs: 1 },
+    ]);
+    expect(last).toMatchObject({ emit: null, intent: null });
+  });
+
+  it('passes a request that asks nothing of the bus through to the memory only', () => {
+    const { last } = run([
+      { kind: 'state', control: idle, tMs: 0 },
+      { kind: 'integration', message: { noise: true }, tMs: 1 },
+    ]);
+    expect(last).toMatchObject({ intent: null, emit: null, note: 'nothing asked' });
+  });
+
+  it('hands over to the node once the state carries the command as pending', () => {
+    const pendingState: TrumaControl = {
+      ...idle,
+      pending: { id: 'x', phase: 'planned', intent: { heating: { target: 19 } }, sinceMs: 5 },
+    };
+    const { state, results } = run([
+      { kind: 'state', control: idle, tMs: 0 },
+      { kind: 'integration', message: { set: 19 }, tMs: 1 },
+      { kind: 'state', control: pendingState, tMs: 2 },
+    ]);
+    expect(state.local).toBeNull();
+    // Still shown as done: the pending command projects the same way.
+    expect(results[2]!.emit).toBeNull();
+    expect(effectiveControl(state)!.heating).toMatchObject({ on: true, target: 19 });
+  });
+
+  it('keeps a request shown while the state has not caught up, then stops on the verdict', () => {
+    const { results, state } = run([
+      { kind: 'state', control: idle, tMs: 0 },
+      { kind: 'integration', message: { set: 19 }, tMs: 1 },
+      // The node emits a state before it has registered the command.
+      { kind: 'state', control: idle, tMs: 2 },
+      { kind: 'verdict', ok: true, detail: 'confirmed', mine: true, tMs: 3 },
+      { kind: 'state', control: projectIntent(idle, { heating: { target: 19 } }), tMs: 4 },
+    ]);
+    expect(results[2]!.emit).toBeNull();
+    expect(state.local).toBeNull();
+    // On success nothing is re-sent: the next state carries the values.
+    expect(results[3]!.emit).toBeNull();
+    expect(results[4]!.emit).toBeNull();
+  });
+
+  it('takes the request back when the heater says no', () => {
+    const { results } = run([
+      { kind: 'state', control: idle, tMs: 0 },
+      { kind: 'integration', message: { set: 19 }, tMs: 1 },
+      { kind: 'verdict', ok: false, detail: 'rejected-by-panel', mine: true, tMs: 2 },
+    ]);
+    expect(results[2]!.emit).toEqual({ value: 0, on: false });
+    expect(results[2]!.note).toContain('reverted: rejected-by-panel');
+  });
+
+  it('ignores verdicts on other people’s commands', () => {
+    const { results, state } = run([
+      { kind: 'state', control: idle, tMs: 0 },
+      { kind: 'integration', message: { set: 19 }, tMs: 1 },
+      { kind: 'verdict', ok: false, detail: 'failed', mine: false, tMs: 2 },
+    ]);
+    expect(results[2]!.emit).toBeNull();
+    expect(state.local).not.toBeNull();
+  });
+
+  it('takes the request back when no verdict ever comes', () => {
+    const { results } = run([
+      { kind: 'state', control: idle, tMs: 0 },
+      { kind: 'integration', message: { set: 19 }, tMs: 1 },
+      { kind: 'tick', tMs: 900 },
+      { kind: 'tick', tMs: 1001 },
+    ]);
+    expect(results[2]!.emit).toBeNull();
+    expect(results[3]!.emit).toEqual({ value: 0, on: false });
+    expect(results[3]!.note).toContain('no verdict');
+  });
+
+  it('numbers its requests so their verdicts can be told apart', () => {
+    const { results } = run([
+      { kind: 'state', control: idle, tMs: 0 },
+      { kind: 'integration', message: { set: 19 }, tMs: 1 },
+      { kind: 'integration', message: { set: 22 }, tMs: 2 },
+    ]);
+    expect(results[1]!.seq).toBe(1);
+    expect(results[2]!.seq).toBe(2);
+    expect(results[2]!.emit).toEqual({ value: 22 });
+  });
+});
+
+describe('adapter core helpers', () => {
+  it('finds changed values', () => {
+    expect(changedValues(null, { a: 1 })).toEqual({ a: 1 });
+    expect(changedValues({ a: 1, b: true }, { a: 1, b: true })).toBeNull();
+    expect(changedValues({ a: 1, b: true }, { a: 2, b: true })).toEqual({ a: 2 });
+    expect(changedValues({ a: 1 }, { a: 1, b: false })).toEqual({ b: false });
+  });
+
+  it('recognises an echo only when every value matches', () => {
+    expect(sameAsLastOut({ a: 1 }, { a: 1, b: 2 })).toBe(true);
+    expect(sameAsLastOut({ a: 1, b: 3 }, { a: 1, b: 2 })).toBe(false);
+    expect(sameAsLastOut({}, { a: 1 })).toBe(false);
+    expect(sameAsLastOut({ a: 1 }, null)).toBe(false);
+  });
+});

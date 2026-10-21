@@ -412,6 +412,61 @@ write that changes nothing is followed by no prompt settings push - there is not
 report - so a command whose uploads are all acknowledged while the last push already carries its
 values is confirmed on that acknowledgement.
 
+## Integrations
+
+The truma node speaks in intents and reports a control view; the adapter nodes in this package
+translate between that and two outside systems. Each adapter is one node per role, wired the same
+way: the truma node's state output (1) and command output (3) into the adapter's input, the
+outside system's node output into the same input; the adapter's output 1 to the outside system's
+node, output 2 back to the truma node. A change from outside is shown as done at once and sent to
+the heater as an intent; the CP Plus confirms within about half a minute, and if it refuses, or
+nothing comes back within the revert time, the real values are shown again and the node warns.
+
+### HomeKit, through node-red-contrib-homekit-bridged
+
+`examples/homekit.json` is the whole layout, ready to import: three accessories and three sensors.
+Set the bridge on each parent service node where it says `REPLACE-WITH-YOUR-BRIDGE`, set the
+truma node to active, deploy, and pair.
+
+| Role               | HomeKit service   | What it is                                                                         |
+| ------------------ | ----------------- | ---------------------------------------------------------------------------------- |
+| `room-thermostat`  | Thermostat        | Off or heat, 5–30 °C; "heating" only while the room is actually heated             |
+| `room-fan`         | Fanv2, linked     | The heating level as a speed: 33 % eco, 67 % high, 100 % boost; off is heating off |
+| `water-thermostat` | Thermostat        | Off or heat, 40 °C (eco) or 60 °C (hot); shows the boiler temperature              |
+| `water-boost`      | Switch, linked    | Boost; off returns to the level before                                             |
+| `ac-heatercooler`  | HeaterCooler      | Auto, heat, cool, 16–30 °C; fan 25 % night, 50 % low, 75 % mid, 100 % high         |
+| `ac-fan`           | Fanv2, linked     | On its own, ventilation at that speed; with the unit running, its fan speed        |
+| `sensor-room`      | TemperatureSensor | Room temperature; inactive while the bus is quiet, fault while the panel shows one |
+| `sensor-water`     | TemperatureSensor | Boiler temperature, likewise                                                       |
+| `sensor-ac`        | TemperatureSensor | The air conditioner's own sensor                                                   |
+
+A Thermostat rather than a HeaterCooler for the Combi, because Siri can set a Thermostat's
+temperature directly and only a Thermostat has one; the HeaterCooler has two thresholds, and
+"set it to 21" lands on the wrong one often enough to be a known bug in every bridge. The linked
+services show inside their parent accessory in the Home app.
+
+Each service node needs its **Characteristic Properties**, which limit the Home app to what the
+heater can do; the example has them filled in, and each `truma homekit` node shows its own with a
+Copy button. For the record:
+
+| Role               | Characteristic Properties                                                                                                                                                                                                                                        |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `room-thermostat`  | `{"TargetHeatingCoolingState":{"validValues":[0,1]},"CurrentHeatingCoolingState":{"validValues":[0,1]},"TargetTemperature":{"minValue":5,"maxValue":30,"minStep":1}}`                                                                                            |
+| `room-fan`         | `{"RotationSpeed":{"minValue":0,"maxValue":100,"minStep":1}}`                                                                                                                                                                                                    |
+| `water-thermostat` | `{"TargetHeatingCoolingState":{"validValues":[0,1]},"CurrentHeatingCoolingState":{"validValues":[0,1]},"TargetTemperature":{"minValue":40,"maxValue":60,"minStep":20}}`                                                                                          |
+| `ac-heatercooler`  | `{"TargetHeaterCoolerState":{"validValues":[0,1,2]},"CoolingThresholdTemperature":{"minValue":16,"maxValue":30,"minStep":1},"HeatingThresholdTemperature":{"minValue":16,"maxValue":30,"minStep":1},"RotationSpeed":{"minValue":0,"maxValue":100,"minStep":25}}` |
+| `ac-fan`           | `{"RotationSpeed":{"minValue":0,"maxValue":100,"minStep":25}}`                                                                                                                                                                                                   |
+| `sensor-*`         | `{"StatusActive":true,"StatusFault":true}`                                                                                                                                                                                                                       |
+
+The linked roles' service nodes are not parents, have no bridge, and name the parent role's
+service node as their parent service - the same arrangement as a door with a lock. Only messages
+that came from the Home app or a hub are acted on (they carry `msg.hap.session`); the "accept
+unsessioned" option lets an inject node drive an adapter for testing.
+
+Things to say to Siri once paired: "set the heating to 21 degrees", "turn the heating off",
+"set the hot water to 60", "turn on the air conditioner", "set the air conditioner fan to 50
+percent", "what is the water temperature".
+
 ## How it works
 
 The CP Plus is the LIN master. It polls a fixed set of frame ids at 9600 baud, 8N1:

@@ -23,6 +23,7 @@ export default tseslint.config(
     files: [
       'src/lin/**/*.ts',
       'src/truma/**/*.ts',
+      'src/adapters/**/*.ts',
       'src/capture/format.ts',
       'src/stats.ts',
       'src/replay.ts',
