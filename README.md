@@ -136,6 +136,13 @@ cause rather than leaving you to guess:
 - frames arrived but many fail their checksum → a marginal transceiver, a ground problem, or a
   second master.
 
+A healthy verdict also says whether a real iNet box is on the bus, which is what decides whether
+anything may transmit. Only two things count as a box: an answer to the data-pending poll `0x18`,
+which nothing else answers, and a `0x3D` answer carrying NAD `0x03`. Other `0x3D` answers are
+_not_ a box — with no box fitted, the Combi and the panel still answer under their own addresses,
+NAD `0x01` and `0x02`. These are the same two signals the transmit guard uses, so `probe` and the
+guard always agree.
+
 ## Capturing LIN traffic
 
 A capture is a text file, one line per chunk of bytes as the operating system delivered it:

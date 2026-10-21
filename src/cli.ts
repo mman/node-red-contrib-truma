@@ -23,6 +23,7 @@ import { importWomolin } from './capture/import-womolin.js';
 import { replay, type Rechunk } from './replay.js';
 import { renderLinEvent, renderState, renderTrumaEvent } from './render.js';
 import { applyEvents, emptyState, summarise } from './truma/state.js';
+import { TRUMA_NAD } from './truma/decoder.js';
 import { KNOWN_IDS, LIN_ID } from './lin/pid.js';
 import { WorkerCore } from './worker-core.js';
 import type { FromWorker, WorkerMode } from './worker-protocol.js';
@@ -351,6 +352,7 @@ async function cmdProbe(options: Options, io: CliIO): Promise<number> {
   const stats = new CaptureStats();
   let bytes = 0;
   let answered = 0;
+  let inetboxAnswers = 0;
 
   const bus = await withBus(options, io, seconds, {
     onChunk: (chunk) => {
@@ -360,14 +362,27 @@ async function cmdProbe(options: Options, io: CliIO): Promise<number> {
       b.on('lin', (events) => {
         stats.pushLin(events);
         for (const event of events) {
+          if (event.kind !== 'frame') continue;
           // A frame on an id a slave publishes means something out there is
           // answering - which, before going anywhere near transmitting, is the
           // single most important thing to know.
-          if (
-            event.kind === 'frame' &&
-            (event.id === LIN_ID.TP_SLAVE_TO_MASTER || event.id === LIN_ID.DATA_PENDING)
-          ) {
+          if (event.id === LIN_ID.TP_SLAVE_TO_MASTER || event.id === LIN_ID.DATA_PENDING) {
             answered += 1;
+          }
+          // Only some of those answers mean an iNet box, and the difference
+          // decides whether it is safe to transmit. On a bus with no box the
+          // other slaves still answer 0x3D under their own addresses - NAD
+          // 0x01 and 0x02, measured on the real bus - so treating every 0x3D
+          // answer as the box reports one that is not there, and talks the
+          // user out of a write that was safe. The data-pending poll, which
+          // nothing but the box answers, and a transport answer carrying NAD
+          // 0x03 are the only evidence. Same two signals as the transmit guard
+          // in worker-core.ts, so probe and guard cannot disagree.
+          if (
+            event.id === LIN_ID.DATA_PENDING ||
+            (event.id === LIN_ID.TP_SLAVE_TO_MASTER && event.data[0] === TRUMA_NAD)
+          ) {
+            inetboxAnswers += 1;
           }
         }
       });
@@ -395,6 +410,7 @@ async function cmdProbe(options: Options, io: CliIO): Promise<number> {
           checksumErrorRate: errorRate,
           ids: ids.map((id) => `0x${id.toString(16)}`),
           somethingIsAnswering: answered > 0,
+          inetboxPresent: inetboxAnswers > 0,
           sawMasterPoll,
         },
         null,
@@ -447,13 +463,25 @@ async function cmdProbe(options: Options, io: CliIO): Promise<number> {
         ? ` Unknown ids seen: ${unknownIds.map((i) => `0x${i.toString(16)}`).join(' ')}.`
         : ''),
   );
-  io.err(
-    answered > 0
-      ? 'Something on the bus is answering as a slave - most likely a real iNet box. Keep this' +
-          ' tool read-only and do not let anything transmit while it is there.'
-      : 'No slave answered. Settings buffers only appear once something acts as the iNet box,' +
-          ' so a capture now will show display frames and unanswered polls only.',
-  );
+  if (inetboxAnswers > 0) {
+    io.err(
+      `A real iNet box is answering on this bus (${inetboxAnswers} answer(s) on the data-pending` +
+        ' poll or as NAD 0x03). Keep this tool read-only and do not let anything transmit while' +
+        ' it is there.',
+    );
+  } else if (answered > 0) {
+    io.err(
+      'No iNet box is answering: the data-pending poll went unanswered and nothing replied as NAD' +
+        ` 0x03. Other slaves did answer (${answered} answer(s) on 0x3D) - that is the Combi and the` +
+        ' panel under their own addresses, not a box. Settings buffers only appear once something' +
+        ' acts as the iNet box, so a capture now will show display frames and unanswered polls only.',
+    );
+  } else {
+    io.err(
+      'No slave answered at all. Settings buffers only appear once something acts as the iNet box,' +
+        ' so a capture now will show display frames and unanswered polls only.',
+    );
+  }
   if (!sawMasterPoll) {
     io.err('No 0x3C poll was seen: the CP Plus may be idle, or not configured for an iNet box.');
   }

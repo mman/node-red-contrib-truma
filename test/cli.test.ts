@@ -6,7 +6,24 @@ import { runCli, type CliIO } from '../src/cli.js';
 import { setPortFactory } from '../src/serial.js';
 import { parseCapture } from '../src/capture/format.js';
 import { fakePortFactory, type FakePortOptions } from './fake-port.js';
-import { displayFrames, sessionBytes } from './session.js';
+import { displayFrames, sessionBytes, wireFrame, wireHeader } from './session.js';
+import { LIN_ID } from '../src/lin/pid.js';
+
+/**
+ * A bus with no iNet box on it, as measured on the real bus: the master polls,
+ * the other slaves answer 0x3D under their own addresses (NAD 0x01 and 0x02),
+ * and the data-pending poll goes unanswered because only a box answers that.
+ */
+function noInetboxFrames(): number[] {
+  return [
+    ...displayFrames(),
+    ...wireFrame(LIN_ID.TP_MASTER_TO_SLAVE, [0x7f, 0x06, 0xb2, 0x00, 0x17, 0x46, 0x00, 0x1f]),
+    ...wireFrame(LIN_ID.TP_SLAVE_TO_MASTER, [0x01, 0x06, 0xf2, 0x17, 0x46, 0x40, 0x03, 0x2b]),
+    ...wireFrame(LIN_ID.TP_MASTER_TO_SLAVE, [0x7f, 0x06, 0xb2, 0x00, 0x17, 0x46, 0x00, 0x1f]),
+    ...wireFrame(LIN_ID.TP_SLAVE_TO_MASTER, [0x02, 0x06, 0xf2, 0x01, 0x00, 0x00, 0x00, 0xff]),
+    ...wireHeader(LIN_ID.DATA_PENDING),
+  ];
+}
 
 afterEach(() => setPortFactory(undefined));
 
@@ -335,12 +352,38 @@ describe('trim', () => {
 });
 
 describe('probe', () => {
-  it('calls a healthy bus healthy and notices that a slave is answering', async () => {
+  it('calls a healthy bus healthy and reports the real iNet box answering on it', async () => {
     usePorts({ bytes: sessionBytes(), chunking: 8, intervalMs: 0 });
     const io = capture();
     expect(await runCli(['probe', '-p', '/dev/fake', '--seconds', '0.05'], io)).toBe(0);
     expect(io.stderr).toContain('VERDICT: healthy');
-    expect(io.stderr).toContain('Something on the bus is answering as a slave');
+    expect(io.stderr).toContain('A real iNet box is answering on this bus');
+  });
+
+  /**
+   * The bug this guards against: 0x3D answers from the other slaves were
+   * counted as an iNet box, so a probe of a box-less bus warned the user off a
+   * write that was safe - while the transmit guard, looking at the right
+   * signals, happily went ahead. The two must agree.
+   */
+  it('reports no iNet box when only the other slaves answer 0x3D', async () => {
+    usePorts({ bytes: noInetboxFrames(), chunking: 8, intervalMs: 0 });
+    const io = capture();
+    expect(await runCli(['probe', '-p', '/dev/fake', '--seconds', '0.05'], io)).toBe(0);
+    expect(io.stderr).toContain('No iNet box is answering');
+    expect(io.stderr).not.toContain('A real iNet box is answering');
+  });
+
+  it('reports no iNet box in --json too, while still seeing the other answers', async () => {
+    usePorts({ bytes: noInetboxFrames(), chunking: 8, intervalMs: 0 });
+    const io = capture();
+    expect(await runCli(['probe', '-p', '/dev/fake', '--seconds', '0.05', '--json'], io)).toBe(0);
+    const report = JSON.parse(io.stdout) as {
+      inetboxPresent: boolean;
+      somethingIsAnswering: boolean;
+    };
+    expect(report.inetboxPresent).toBe(false);
+    expect(report.somethingIsAnswering).toBe(true);
   });
 
   it('says so when nothing at all arrives, and suggests why', async () => {
