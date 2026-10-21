@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { WorkerCore, GUARD_MIN_UNANSWERED_POLLS } from '../src/worker-core.js';
-import type { FromWorker, WorkerMode } from '../src/worker-protocol.js';
+import type { FromWorker, WorkerMode, WorkerOpenOptions } from '../src/worker-protocol.js';
 import { tempToCode } from '../src/truma/conversions.js';
 import {
   DATA_PENDING_IDLE,
@@ -19,7 +19,12 @@ import { ScriptedMaster } from './scripted-master.js';
 import { toHex } from './helpers.js';
 
 /** A core with a fake clock, fake timers, and fake ports; the master drives it. */
-async function rig(mode: WorkerMode, fake: FakePortOptions = {}, listenMs = 1000) {
+async function rig(
+  mode: WorkerMode,
+  fake: FakePortOptions = {},
+  listenMs = 1000,
+  extra: Partial<WorkerOpenOptions> = {},
+) {
   let now = 0;
   const timers: { fn: () => void; at: number; id: number }[] = [];
   let nextId = 1;
@@ -42,7 +47,7 @@ async function rig(mode: WorkerMode, fake: FakePortOptions = {}, listenMs = 1000
     openWritable: writable.factory,
     loopDelayP99: () => 0.5,
   });
-  await core.open({ port: '/dev/fake', baud: 9600, mode, listenMs, stateIntervalMs: 0 });
+  await core.open({ port: '/dev/fake', baud: 9600, mode, listenMs, stateIntervalMs: 0, ...extra });
   const port = (mode === 'passive' ? readOnly.ports[0] : writable.ports[0]) as FakeWritablePort;
   const master = new ScriptedMaster(port);
   /** Advance the fake clock and fire what is due. */
@@ -201,13 +206,21 @@ describe('WorkerCore in active mode', () => {
       expect(frames, `buffer ${k}`).toHaveLength(7);
       expect(toHex(frames[0]!)).toMatch(new RegExp(`^${hexOf(UPLOAD_FIRST_FRAME)}`));
       counters.push(k + 1);
-      expect(r.of('command-update').at(-1)).toMatchObject({ phase: 'uploading' });
+      // After the last buffer the slave has already moved on to waiting.
+      expect(r.of('command-update').at(-1)).toMatchObject({
+        phase: k < 3 ? 'uploading' : 'awaiting-ack',
+      });
     }
     expect(toHex((await r.master.poll18())!)).toMatch(new RegExp(`^${hexOf(DATA_PENDING_IDLE)}`));
     expect(r.core.slave.activeCommand?.phase).toBe('awaiting-ack');
 
     for (const c of counters) await r.master.acknowledge(c);
     expect(r.of('command-update').at(-1)).toMatchObject({ phase: 'acked', counters: [1, 2, 3, 4] });
+    // The node hears about the gap between the last upload and the first
+    // acknowledgement too, not only the states on either side of it.
+    const phases = r.of('command-update').map((m) => m.phase);
+    expect(phases.indexOf('awaiting-ack')).toBeGreaterThan(phases.lastIndexOf('uploading'));
+    expect(phases.indexOf('awaiting-ack')).toBeLessThan(phases.indexOf('acked'));
     await r.master.pushSettings({
       target_temp_room: tempToCode(19),
       heating_mode: 1,
@@ -218,6 +231,21 @@ describe('WorkerCore in active mode', () => {
     expect(r.core.slave.stats.echoOk).toBeGreaterThan(30);
     // The state the node sees now carries the new values.
     expect(r.core.currentState.settings.targetTempRoom).toBe(19);
+    await r.core.close('test');
+  });
+
+  it('applies the timing and sequence options it was opened with', async () => {
+    // These come from the editor, and used to be read there and then dropped
+    // on the way to the slave, so a shorter command timeout changed nothing.
+    const r = await rig('active', {}, 1000, { commandTimeoutMs: 1000, sequence: 'minimal' });
+    await r.clearGuard();
+    await r.master.pushSettings();
+    await r.core.handle({ type: 'command', id: 'c', input: { heatingMode: 'eco' } });
+    const planned = r.of('command-update').at(-1)!;
+    expect(planned).toMatchObject({ id: 'c', phase: 'planned' });
+    expect(planned.detail).toContain('1 buffer(s)');
+    r.advance(1100);
+    expect(r.of('command-update').at(-1)).toMatchObject({ id: 'c', phase: 'failed' });
     await r.core.close('test');
   });
 

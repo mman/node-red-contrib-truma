@@ -1746,6 +1746,36 @@ describe('real captures: tables that only real data can pin', () => {
     expect(statuses('real-heat-eco-21-then-23.lin')).toContain(0xf0);
     expect(statuses('real-idle-inetbox.lin')).not.toContain(0xf0);
     expect(enumerate(CP_PLUS_DISPLAY_STATUS, 0xf0)).toMatchObject({ label: 'heating on' });
+    // The Combi running without heating the room - water only, or fan-only
+    // ventilation - shows 0x70 and never 0xf0. inetbox.py calls 0x70 "fatal
+    // error"; both captures ran with error_code 0 throughout.
+    for (const name of ['real-water-levels.lin', 'real-clockmode-ac-timer-vent.lin']) {
+      expect(statuses(name), name).toContain(0x70);
+      expect(statuses(name), name).not.toContain(0xf0);
+    }
+    expect(enumerate(CP_PLUS_DISPLAY_STATUS, 0x70)).toMatchObject({
+      label: 'combi on, room heating off',
+    });
+    // And 0x20 is the resting value with the air conditioner off, so it is
+    // not "standby, ac on" either.
+    expect(statuses('real-idle-inetbox.lin')).toContain(0x20);
+    expect(enumerate(CP_PLUS_DISPLAY_STATUS, 0x20).label).not.toContain('ac on');
+  });
+
+  it('knows the fan code the real box uploads for auto mode', () => {
+    // 0x77 is not one of the four speeds; the box sends it in `auto` while
+    // frame 0x17 reports the speed the unit actually chose.
+    const result = replay(parseCapture(fixture('real-ac-modes.lin')).events);
+    const fanCodes = result.trumaEvents
+      .filter(
+        (e) =>
+          e.kind === 'status-buffer' &&
+          e.direction === 'from-inetbox' &&
+          e.buffer.cid === COMMAND_AC.cidWrite,
+      )
+      .map((e) => (e.kind === 'status-buffer' ? e.buffer.payload[2] : -1));
+    expect(fanCodes).toContain(0x77);
+    expect(enumerate(AC_FAN_SPEED, 0x77)).toMatchObject({ label: 'auto', known: true });
   });
 
   it('treats 0xAAAA as "not set", which every idle display frame carries', () => {

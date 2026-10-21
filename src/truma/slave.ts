@@ -72,7 +72,6 @@ export type CommandPhase =
   | 'rejected-by-panel'
   | 'unconfirmed'
   | 'stalled'
-  | 'aborted'
   | 'failed'
   | 'cancelled';
 
@@ -178,6 +177,12 @@ export class TrumaSlave {
   private lastPollTMs: number | null = null;
   private quietReported = false;
   private consecutiveMissing = 0;
+  /**
+   * Notices raised on the header path, which has nobody to hand them to: it
+   * returns the bytes to send and nothing else. They go out with the next
+   * batch of events or the next tick, a quarter of a second at most.
+   */
+  private deferred: SlaveNotice[] = [];
 
   constructor(options: SlaveOptions = {}) {
     this.options = {
@@ -193,6 +198,19 @@ export class TrumaSlave {
       seedMaxAgeMs: options.seedMaxAgeMs ?? 180_000,
       acSeedMaxAgeMs: options.acSeedMaxAgeMs ?? 10_000,
     };
+  }
+
+  /**
+   * Apply options that arrive after construction. The worker builds its slave
+   * before it knows how the node is configured - the settings come with the
+   * open request - so this is how the editor's timeouts and the upload
+   * sequence actually reach the state machine. Only defined values change.
+   */
+  configure(options: SlaveOptions): void {
+    const target = this.options as Record<keyof SlaveOptions, unknown>;
+    for (const key of Object.keys(options) as (keyof SlaveOptions)[]) {
+      if (options[key] !== undefined) target[key] = options[key];
+    }
   }
 
   /** The last command counter used or acknowledged, so a restart can continue from it. */
@@ -319,7 +337,7 @@ export class TrumaSlave {
 
   /** Decoded traffic: requests to answer, seeds to keep, acknowledgements to match. */
   onEvents(events: TrumaEvent[], tMs: number): SlaveNotice[] {
-    const out: SlaveNotice[] = [];
+    const out = this.takeDeferred();
     for (const e of events) {
       switch (e.kind) {
         case 'status-buffer':
@@ -449,7 +467,7 @@ export class TrumaSlave {
 
   /** Periodic housekeeping: timeouts and silence. */
   tick(tMs: number): SlaveNotice[] {
-    const out: SlaveNotice[] = [];
+    const out = this.takeDeferred();
     const c = this.current;
 
     // Echoes that never came.
@@ -608,6 +626,13 @@ export class TrumaSlave {
     ];
   }
 
+  private takeDeferred(): SlaveNotice[] {
+    if (this.deferred.length === 0) return [];
+    const out = this.deferred;
+    this.deferred = [];
+    return out;
+  }
+
   private bufferSent(tMs: number): void {
     const c = this.current!;
     c.next += 1;
@@ -616,7 +641,13 @@ export class TrumaSlave {
       return;
     }
     c.sentAllTMs = tMs;
-    c.phase = 'awaiting-ack';
+    this.deferred.push(
+      this.setPhase(
+        c,
+        'awaiting-ack',
+        `all ${c.uploads.length} buffers sent; waiting for the acknowledgements`,
+      ),
+    );
   }
 
   private abortUpload(reason: string, tMs: number): void {
@@ -628,12 +659,15 @@ export class TrumaSlave {
     c.retries += 1;
     void tMs;
     if (c.retries > this.options.maxRetries) {
-      c.phase = 'failed';
       this.current = undefined;
+      this.deferred.push(
+        this.setPhase(c, 'failed', `gave up after ${this.options.maxRetries} retries: ${reason}`),
+      );
       return;
     }
-    c.phase = 'planned';
-    void reason;
+    this.deferred.push(
+      this.setPhase(c, 'planned', `retry ${c.retries} of ${this.options.maxRetries}: ${reason}`),
+    );
   }
 
   private onAck(counter: number, tMs: number): SlaveNotice[] {

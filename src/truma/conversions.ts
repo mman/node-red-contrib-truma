@@ -236,19 +236,38 @@ export const VENT_OR_OPERATING_STATE: Readonly<Record<number, string>> = {
   0x3: 'on (3)',
 };
 
+/**
+ * Frame 0x22 byte 1. inetbox.py's labels for the low values ("standby, ac
+ * off/on", "fatal error") do not survive the captures here, so two are
+ * replaced by what the bus actually does:
+ *
+ *  - 0x20 is the resting value in every real capture, including those with
+ *    the air conditioner off and the one with no iNet box at all, so whatever
+ *    separates it from 0x00 - seen only around a master cold boot - it is not
+ *    the air conditioner.
+ *  - 0x70 is the value whenever the Combi runs without heating the room:
+ *    every water-only level, every fan-only vent level, and the fan run-on
+ *    after the burner goes out, all with error_code 0. Room heating is 0xf0,
+ *    which never once appears in those captures. That makes the pair the one
+ *    clean "is the room being heated" signal in the protocol; operating_status
+ *    cannot tell, since it reports 7 for water-only and vent-only too.
+ */
 export const CP_PLUS_DISPLAY_STATUS: Readonly<Record<number, string>> = {
-  0x00: 'standby, ac off',
-  0x20: 'standby, ac on',
+  0x00: 'standby',
+  0x20: 'standby (2)',
   0x40: 'boiler off',
   0x50: 'boiler on',
   // Observed while the Combi was faulted with an empty boiler. It sits one
   // step above 'boiler on' in the same run of values, so 'boiler error' is the
   // natural reading - but it is a reading, not an attested label.
   0x60: 'boiler error (?)',
-  0x70: 'fatal error',
+  0x70: 'combi on, room heating off',
   0xd0: 'error',
   0xf0: 'heating on',
 };
+
+/** The one code that means the room is being heated; see the table above. */
+export const CP_PLUS_DISPLAY_HEATING_ON = 0xf0;
 
 export const HEATING_STATUS: Readonly<Record<number, string>> = {
   0x10: 'boiler eco done',

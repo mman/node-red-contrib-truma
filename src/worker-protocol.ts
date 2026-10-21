@@ -14,7 +14,7 @@ import type { CommandPhase } from './truma/slave.js';
 import type { TrumaEvent } from './truma/decoder.js';
 import type { TrumaState } from './truma/state.js';
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 
 /**
  * What the worker is allowed to do on the bus.
@@ -51,6 +51,10 @@ export interface WorkerOpenOptions {
   answerIds?: number[];
   silenceWarnMs?: number;
   defaultTargetTempRoom?: number;
+  /** Give up on a command the CP Plus has not asked for after this long. */
+  commandTimeoutMs?: number;
+  /** Refuse to write on top of a settings push older than this. */
+  seedMaxAgeMs?: number;
 }
 
 /** Node → worker. */

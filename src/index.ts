@@ -554,6 +554,8 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
           statsIntervalMs: settings.watchdogIntervalMs,
           silenceWarnMs: settings.silenceWarnMs,
           defaultTargetTempRoom: settings.defaultTargetTempRoom,
+          commandTimeoutMs: settings.commandTimeoutMs,
+          seedMaxAgeMs: settings.seedMaxAgeMs,
         });
       } catch (err) {
         await next.terminate().catch(() => undefined);

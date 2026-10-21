@@ -48,7 +48,10 @@ export const AC_MODE: Readonly<Record<number, string>> = {
 
 /**
  * Fan speed. The panel and the SMS interface offer low, mid, high and night;
- * 0x70 appears when the unit is switched off.
+ * 0x70 appears when the unit is switched off. 0x77 is what the real box
+ * uploads for the fan in `auto` mode, twice in the panel walk-through, while
+ * frame 0x17 kept reporting the speed the unit had actually picked - so it is
+ * a request for the unit to choose, not a speed, and this code never writes it.
  */
 export const AC_FAN_SPEED: Readonly<Record<number, string>> = {
   0x70: 'off',
@@ -56,6 +59,7 @@ export const AC_FAN_SPEED: Readonly<Record<number, string>> = {
   0x72: 'mid',
   0x73: 'high',
   0x74: 'night',
+  0x77: 'auto',
 };
 
 export interface AcFields {

@@ -345,6 +345,50 @@ describe('TrumaSlave command lifecycle', () => {
     if (!c.ok) expect(c.errors[0]).toContain('being uploaded');
   });
 
+  it('reports awaiting-ack once the last buffer has gone out', () => {
+    const h = harness();
+    h.seed(0);
+    h.queue('a', WANT, 1);
+    for (let k = 0; k < 4; k++) {
+      h.uploadRequest(1000 + k * 2000);
+      h.drain(1000 + k * 2000 + 52);
+    }
+    // The last frame went out on the header path, which has nobody to hand a
+    // notice to; it is delivered with the next tick, or the next events.
+    expect(h.phases()).not.toContain('awaiting-ack');
+    expect(h.slave.tick(9000).find((n) => n.kind === 'command')).toMatchObject({
+      phase: 'awaiting-ack',
+      counters: [1, 2, 3, 4],
+    });
+    // Once delivered it is not delivered again.
+    expect(h.slave.tick(9250).filter((n) => n.kind === 'command')).toEqual([]);
+  });
+
+  it('reports each retry, and fails the command when the retries run out', () => {
+    const h = harness({ responseMaxAgeMs: 1000, maxRetries: 2 });
+    h.seed(0);
+    h.queue('a', WANT, 1);
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const t = 100 + attempt * 10_000;
+      h.uploadRequest(t);
+      // One frame goes out in time; the other six go stale and spoil the buffer.
+      h.poll3d(t + 52);
+      expect(h.poll3d(t + 5000)).toBeNull();
+      const notice = h.slave.tick(t + 5001).find((n) => n.kind === 'command');
+      if (attempt <= 2) {
+        expect(notice).toMatchObject({ phase: 'planned' });
+        expect(notice && notice.kind === 'command' && notice.detail).toContain(
+          `retry ${attempt} of 2`,
+        );
+      } else {
+        // Silence here was the bug: a flow waiting for a verdict never got one.
+        expect(notice).toMatchObject({ phase: 'failed' });
+        expect(notice && notice.kind === 'command' && notice.detail).toContain('gave up');
+      }
+    }
+    expect(h.slave.activeCommand).toBeUndefined();
+  });
+
   it('retries a buffer whose frames went stale, with a fresh counter', () => {
     const h = harness({ responseMaxAgeMs: 1000, maxRetries: 3 });
     h.seed(0);

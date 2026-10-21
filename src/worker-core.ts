@@ -172,6 +172,12 @@ export class WorkerCore {
     this.txEnabled = false;
     this.closed = false;
     if (options.counterStart !== undefined) this.slave.setCommandCounter(options.counterStart);
+    this.slave.configure({
+      sequence: options.sequence,
+      defaultTargetTempRoom: options.defaultTargetTempRoom,
+      commandTimeoutMs: options.commandTimeoutMs,
+      seedMaxAgeMs: options.seedMaxAgeMs,
+    });
 
     const openPort = (o: PortOptions): SerialLike => {
       if (this.mode === 'passive') {

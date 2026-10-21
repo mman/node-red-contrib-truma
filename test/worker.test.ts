@@ -49,6 +49,6 @@ describe.skipIf(!existsSync(WORKER))('the worker thread', () => {
   }, 20_000);
 
   it('matches the protocol version it was built with', () => {
-    expect(PROTOCOL_VERSION).toBe(1);
+    expect(PROTOCOL_VERSION).toBe(2);
   });
 });
