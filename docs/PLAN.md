@@ -9,23 +9,23 @@ from this file alone.
 **Done and proven on the real bus.** The real iNet box has been unplugged, permanently, since
 2026-10-19, and this code answers as the box in its place.
 
-| Step                                         | State                                                                                           |
-| -------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| 1. Framer header hook                        | done, `src/lin/framer.ts` (`onHeader`, eager `onEvents` sink)                                   |
-| 2. Duties tables and command planning        | done, `src/truma/slave-duties.ts`, `src/truma/command.ts`                                       |
-| 3. `TrumaSlave` state machine                | done, `src/truma/slave.ts`                                                                      |
-| 4. Shadow conformance oracle                 | done, `test/shadow.test.ts` passes on all 25 real captures                                      |
-| 5. Writable port, lint rule, fakes           | done, `src/serial-tx.ts`, `test/fake-port.ts` (`FakeWritablePort`)                              |
-| 6. Worker core, scripted master, end-to-end  | done, `src/worker-core.ts`, `test/scripted-master.ts`, `test/worker-core.test.ts`               |
-| 7. Worker thread and client                  | done, `src/worker.ts`, `src/worker-client.ts` (+ `LocalWorkerClient` for tests)                 |
-| 8. CLI `emulate`                             | done, `src/cli.ts`                                                                              |
-| 9. P0–P2 on hardware                         | **done** - see "Measured on the real bus" in the README and `test/fixtures/real-emulated-*.lin` |
-| 10. Node-RED node, persistence, help, README | done, `src/index.ts`, `src/persist.ts`, `src/truma-inetbox.html`                                |
-| 11. Intent vocabulary, policy, control view  | done, `src/truma/intent.ts`, `policy.ts`, `control.ts`; verified on the real bus 2026-10-21     |
-| 12. HomeKit adapter                          | done, `src/adapters/homekit.ts`, `src/homekit-node.ts`, `examples/homekit.json`                 |
-| 13. Victron adapter                          | done, `src/adapters/victron.ts`, `src/victron-node.ts`, `examples/victron.json`                 |
-| 14. P3 Node-RED integration on the Pi        | **not started** - Martin's call; it restarts his production Node-RED                            |
-| 15. P4 soak                                  | not started (after P3)                                                                          |
+| Step                                         | State                                                                                                                 |
+| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| 1. Framer header hook                        | done, `src/lin/framer.ts` (`onHeader`, eager `onEvents` sink)                                                         |
+| 2. Duties tables and command planning        | done, `src/truma/slave-duties.ts`, `src/truma/command.ts`                                                             |
+| 3. `TrumaSlave` state machine                | done, `src/truma/slave.ts`                                                                                            |
+| 4. Shadow conformance oracle                 | done, `test/shadow.test.ts` passes on all 25 real captures                                                            |
+| 5. Writable port, lint rule, fakes           | done, `src/serial-tx.ts`, `test/fake-port.ts` (`FakeWritablePort`)                                                    |
+| 6. Worker core, scripted master, end-to-end  | done, `src/worker-core.ts`, `test/scripted-master.ts`, `test/worker-core.test.ts`                                     |
+| 7. Worker process and client                 | done, `src/worker.ts`, `src/worker-client.ts` (+ `LocalWorkerClient` for tests); a thread until 2026-10-22, see below |
+| 8. CLI `emulate`                             | done, `src/cli.ts`                                                                                                    |
+| 9. P0–P2 on hardware                         | **done** - see "Measured on the real bus" in the README and `test/fixtures/real-emulated-*.lin`                       |
+| 10. Node-RED node, persistence, help, README | done, `src/index.ts`, `src/persist.ts`, `src/truma-inetbox.html`                                                      |
+| 11. Intent vocabulary, policy, control view  | done, `src/truma/intent.ts`, `policy.ts`, `control.ts`; verified on the real bus 2026-10-21                           |
+| 12. HomeKit adapter                          | done, `src/adapters/homekit.ts`, `src/homekit-node.ts`, `examples/homekit.json`                                       |
+| 13. Victron adapter                          | done, `src/adapters/victron.ts`, `src/victron-node.ts`, `examples/victron.json`                                       |
+| 14. P3 Node-RED integration on the Pi        | **not started** - Martin's call; it restarts his production Node-RED                                                  |
+| 15. P4 soak                                  | not started (after P3)                                                                                                |
 
 Hardware results (2026-10-19): live shadow against the real box 3,357 answers compared, 0
 mismatched; guard passed with the box removed; poll-only 39/39 echoes; full duties 129/129;
@@ -87,6 +87,18 @@ the GX numbers from 1 and never labels, so the name carries the legend) and temp
 virtual switches and three virtual temperature sensors, with the GX ignored until the heater has
 reported. Neither has been run against a real Home app or GX yet - that is P3's manual checklist.
 
+**P3 began (2026-10-22)** and found the one thing the CLI could not: with the package installed
+into `~/.node-red` and a passive `truma` node deployed, Node-RED aborted (SIGABRT) the moment the
+port produced bytes - `Poller::onData` in `@serialport/bindings-cpp` running on the main thread's
+loop, "Entering the V8 API without proper locking", because the binding does
+`uv_poll_init(uv_default_loop(), …)` and so cannot live in a worker thread. The worker is now a
+child process (`fork`, advanced serialisation), which gives it its own loop and heap and means a
+worker crash no longer takes Node-RED down. `test/worker.test.ts` now drives the real worker
+through a pseudo-terminal with bytes flowing, which the thread would have failed. Also found and
+fixed on the Pi that day, neither ours: Node-RED had been running on Node 20 and the system now
+has Node 22, so `node-red-contrib-ble-scan`'s native module blocked every flow from starting until
+rebuilt; and Tailscale subnet routing was advertised with IP forwarding off.
+
 ### How to resume
 
 - Repo: `/Users/mman/Developer/mman/node-red-contrib-truma`, branch `main`; `git status -sb`
@@ -146,6 +158,10 @@ Decisions made by Martin (2026-10-19):
 - **The timing-critical slave runs in a `node:worker_threads` worker inside the npm package**,
   owning the serial port; the node talks to it by messages. A separate daemon only if
   measurements prove the worker cannot meet the deadline. (Measurements say it can.)
+  _Revised 2026-10-22: a child process, not a thread. serialport's binding polls the device on
+  the process-default libuv loop, so from a worker thread its callbacks land on Node-RED's main
+  thread and V8 aborts the whole instance - which it did on the first deploy. Same messages, own
+  heap, and a crash in the worker can no longer take Node-RED down._
 - **First writable controls:** room setpoint + heating mode (off/eco/high/boost), water setpoint
   (off/40/60/boost=200), and air conditioning (mode, fan, setpoint). Energy source / electric
   power deferred (fields are seeded through unchanged).
@@ -182,7 +198,7 @@ time enters as `tMs`, eslint enforces it.
 ## The model
 
 ```
-Node-RED main thread                      worker thread (owns the port)
+Node-RED process                          worker process (owns the port)
 ┌────────────────────────┐   messages    ┌──────────────────────────────────────────┐
 │ truma-inetbox node     │◄────────────►│ WorkerCore                                │
 │  input: commands       │  command /    │  LinBus(writable port) ─ framer.onHeader ─┐│
@@ -264,5 +280,5 @@ planned: no 0xBA in 30 s → stalled; 120 s → failed; no 0x18 poll for >20 s �
 | Echo handling wrong               | `echoMismatch`/`echoMissing` counters; corrupt-echo tests                       |
 | Counter desync                    | per-counter `0x0D` comparison; the CP Plus accepts restarts at 1 anyway         |
 | `0x34`/`0x36` seeding wrong       | shadow oracle over SMS + AC fixtures; the real writes matched byte for byte     |
-| GC pauses in the worker           | `loopDelayP99` in stats; `resourceLimits`                                       |
+| GC pauses in the worker           | `loopDelayP99` in stats; `--max-semi-space-size` on the worker process          |
 | Port ownership across deploys     | client close→closed→terminate; registry; P3 redeploy test                       |

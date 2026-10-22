@@ -1,5 +1,5 @@
 /**
- * The messages between the Node-RED node and the worker thread that owns the
+ * The messages between the Node-RED node and the worker process that owns the
  * serial port and answers as the iNet box.
  *
  * Pure types and two tiny helpers. The worker is the only place that can

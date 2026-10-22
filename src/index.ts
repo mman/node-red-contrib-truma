@@ -16,10 +16,12 @@
  *             even then the worker transmits only after listening for another
  *             box and hearing none, and stops the moment anything suggests one.
  *
- * Why a worker thread: a LIN slave must start its response within a few
+ * Why a worker process: a LIN slave must start its response within a few
  * milliseconds of the header, and Node-RED's event loop is shared with every
  * other flow in the instance. The worker's own loop delay is reported in its
- * statistics and warned about when it would matter.
+ * statistics and warned about when it would matter. A process rather than a
+ * thread because the serial binding can only poll on a process's main loop;
+ * see worker.ts.
  */
 
 import type { Node, NodeAPI, NodeDef, NodeMessage } from 'node-red';

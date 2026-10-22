@@ -4,7 +4,7 @@
  * Nothing re-exported here touches a serial port, the filesystem, a timer or
  * Node-RED; time enters these modules as a `tMs` argument. That is enforced by
  * an eslint rule rather than left to discipline, so the core can be used from
- * the CLI, from the Node-RED node, from a worker thread, or lifted into a
+ * the CLI, from the Node-RED node, from a worker process, or lifted into a
  * package of its own without anything having to be untangled first.
  */
 

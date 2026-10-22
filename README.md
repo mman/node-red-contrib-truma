@@ -34,7 +34,7 @@ replayed, diffed and turned into a test fixture. Two adapter nodes, `truma homek
 
 Everything that interprets bytes is pure: no I/O, no timers, time passed in as an argument. That
 is enforced by a lint rule rather than left to discipline, so the same protocol core serves the
-node, the CLI, a future worker thread, or a separate package.
+node, the CLI, the worker process, or a separate package.
 
 ## Why listening comes first
 
@@ -45,8 +45,8 @@ and start transmitting.
 
 Node-RED's event loop is shared with every other flow in the instance, so a single slow Function
 node could blow that budget and corrupt a frame on a bus that controls a gas appliance. That is
-why the part of this node that answers the bus runs on a **worker thread of its own**, with a
-small heap so that a garbage collection pause stays short, and reports its own event-loop delay
+why the part of this node that answers the bus runs in a **process of its own**, with a small
+young generation so that a garbage collection pause stays short, and reports its own event-loop delay
 so the node can warn when answers might be late. On a Raspberry Pi 4 that delay measures a p99
 of about 1.5 ms.
 

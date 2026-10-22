@@ -1,5 +1,5 @@
 /**
- * The node's side of the worker thread: spawns it, checks it speaks the same
+ * The node's side of the worker process: forks it, checks it speaks the same
  * protocol, relays messages, and makes sure the serial port is let go of.
  *
  * Two things here are about Node-RED's deploy cycle rather than the bus. A
@@ -8,11 +8,16 @@
  * fails EBUSY. And two nodes configured for the same port in one process
  * would fight over it, so a registry refuses the second up front with a
  * clear message instead of letting the lock contest decide.
+ *
+ * The worker is a child process, not a worker thread - see worker.ts for
+ * why. Messages cross the IPC channel with the "advanced" serialisation, which
+ * is structured clone, so the Uint8Arrays in captures and events arrive as
+ * Uint8Arrays rather than as objects with numeric keys.
  */
 
+import { fork, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { join } from 'node:path';
-import { Worker } from 'node:worker_threads';
 import { WorkerCore } from './worker-core.js';
 import {
   assertProtocolVersion,
@@ -21,7 +26,7 @@ import {
   type WorkerOpenOptions,
 } from './worker-protocol.js';
 
-/** What the node needs from a worker, whether it runs on a thread or in-process. */
+/** What the node needs from a worker, whether it runs in a process of its own or in-process. */
 export interface WorkerClientLike {
   readonly running: boolean;
   start(): Promise<void>;
@@ -39,15 +44,18 @@ export interface WorkerClientLike {
 export const CLOSE_TIMEOUT_MS = 2_000;
 /** How long a worker gets to say 'ready' after being spawned. */
 export const READY_TIMEOUT_MS = 10_000;
+/** How long a terminated worker gets to exit on SIGTERM before SIGKILL. */
+export const KILL_TIMEOUT_MS = 1_000;
 
 export interface WorkerClientOptions {
   /** Path of the compiled worker script. Defaults to worker.js beside this file. */
   workerPath?: string;
   /**
    * Keep the worker's young generation small so that a garbage collection
-   * pause stays short: the slave must answer within a few milliseconds.
+   * pause stays short: the slave must answer within a few milliseconds. This
+   * is V8's semi-space size, in MB; the young generation is a few of them.
    */
-  maxYoungGenerationSizeMb?: number;
+  maxSemiSpaceSizeMb?: number;
 }
 
 const ownedPorts = new Map<string, WorkerClient>();
@@ -60,7 +68,7 @@ export interface WorkerClientEvents {
 
 // eslint-disable-next-line @typescript-eslint/no-unsafe-declaration-merging
 export class WorkerClient extends EventEmitter {
-  private worker?: Worker;
+  private worker?: ChildProcess;
   private portPath?: string;
   private readonly options: WorkerClientOptions;
 
@@ -73,11 +81,13 @@ export class WorkerClient extends EventEmitter {
     return this.worker !== undefined;
   }
 
-  /** Spawn the thread and wait for it to introduce itself. */
+  /** Fork the process and wait for it to introduce itself. */
   async start(): Promise<void> {
     if (this.worker) throw new Error('worker already started');
-    const worker = new Worker(this.options.workerPath ?? join(__dirname, 'worker.js'), {
-      resourceLimits: { maxYoungGenerationSizeMb: this.options.maxYoungGenerationSizeMb ?? 32 },
+    const worker = fork(this.options.workerPath ?? join(__dirname, 'worker.js'), [], {
+      serialization: 'advanced',
+      stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
+      execArgv: [`--max-semi-space-size=${this.options.maxSemiSpaceSizeMb ?? 16}`],
     });
     this.worker = worker;
 
@@ -103,14 +113,18 @@ export class WorkerClient extends EventEmitter {
         clearTimeout(timer);
         reject(err);
       });
+      worker.once('exit', (code, signal) => {
+        clearTimeout(timer);
+        reject(new Error(`the iNet box worker exited before it was ready (${signal ?? code})`));
+      });
     });
 
     worker.on('message', (m: FromWorker) => this.emit('message', m));
     worker.on('error', (err) => this.emit('error', err));
-    worker.on('exit', (code) => {
+    worker.on('exit', (code, signal) => {
       this.worker = undefined;
       this.release();
-      this.emit('exit', code);
+      this.emit('exit', code ?? (signal ? 1 : 0));
     });
 
     try {
@@ -123,7 +137,7 @@ export class WorkerClient extends EventEmitter {
 
   send(message: ToWorker): void {
     if (!this.worker) throw new Error('worker is not running');
-    this.worker.postMessage(message);
+    this.worker.send(message);
   }
 
   /** Open the bus in the worker; resolves on 'opened', rejects on a fatal error. */
@@ -173,7 +187,7 @@ export class WorkerClient extends EventEmitter {
       this.on('message', onMessage);
     });
     try {
-      worker.postMessage({ type: 'close' } satisfies ToWorker);
+      worker.send({ type: 'close' } satisfies ToWorker);
     } catch {
       // Already gone.
     }
@@ -181,12 +195,24 @@ export class WorkerClient extends EventEmitter {
     await this.terminate();
   }
 
-  /** Stop the thread without ceremony. */
+  /** Stop the process without ceremony: SIGTERM, and SIGKILL if that is ignored. */
   async terminate(): Promise<void> {
     const worker = this.worker;
     this.worker = undefined;
     this.release();
-    if (worker) await worker.terminate().catch(() => undefined);
+    if (!worker || worker.exitCode !== null || worker.signalCode !== null) return;
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        worker.kill('SIGKILL');
+        resolve();
+      }, KILL_TIMEOUT_MS);
+      timer.unref?.();
+      worker.once('exit', () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      worker.kill('SIGTERM');
+    });
   }
 
   private release(): void {
@@ -213,10 +239,10 @@ export declare interface WorkerClient {
 }
 
 /**
- * The same core, run on the calling thread. For tests, which drive it with
- * fake ports and need no second thread, and for the CLI. Not for the node in
+ * The same core, run in the calling process. For tests, which drive it with
+ * fake ports and need no second process, and for the CLI. Not for the node in
  * production: a flow that blocks the event loop would delay the answer to a
- * header, which is the whole reason the thread exists.
+ * header, which is the whole reason the worker process exists.
  */
 export class LocalWorkerClient extends EventEmitter implements WorkerClientLike {
   private core?: WorkerCore;
