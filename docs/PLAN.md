@@ -4,7 +4,7 @@ The working plan for the control phase, with its status. The design sections bel
 plan as approved on 2026-10-19; the status section is kept current so that work can resume
 from this file alone.
 
-## Status as of 2026-10-21
+## Status as of 2026-10-22
 
 **Done and proven on the real bus.** The real iNet box has been unplugged, permanently, since
 2026-10-19, and this code answers as the box in its place.
@@ -24,7 +24,7 @@ from this file alone.
 | 11. Intent vocabulary, policy, control view  | done, `src/truma/intent.ts`, `policy.ts`, `control.ts`; verified on the real bus 2026-10-21                           |
 | 12. HomeKit adapter                          | done, `src/adapters/homekit.ts`, `src/homekit-node.ts`, `examples/homekit.json`                                       |
 | 13. Victron adapter                          | done, `src/adapters/victron.ts`, `src/victron-node.ts`, `examples/victron.json`                                       |
-| 14. P3 Node-RED integration on the Pi        | **not started** - Martin's call; it restarts his production Node-RED                                                  |
+| 14. P3 Node-RED integration on the Pi        | **in progress** since 2026-10-22: installed, first deploy crashed (see below), fixed; adapters not yet imported       |
 | 15. P4 soak                                  | not started (after P3)                                                                                                |
 
 Hardware results (2026-10-19): live shadow against the real box 3,357 answers compared, 0
