@@ -21,7 +21,7 @@ import {
   readByIdentifierPage,
   uploadFrames,
 } from '../src/truma/slave-duties.js';
-import { PIPELINED_CAPTURES, fixture, hex, toHex } from './helpers.js';
+import { fixture, hex, toHex } from './helpers.js';
 
 const REAL = readdirSync(join(__dirname, 'fixtures'))
   .filter((f) => f.startsWith('real-') && f.endsWith('.lin'))
@@ -161,9 +161,6 @@ describe('slave duties, held to every real capture', () => {
   it('segments an upload into the exact frames the real box sent, for every real upload', () => {
     let checked = 0;
     for (const name of REAL) {
-      // See PIPELINED_CAPTURES: one of them has a first frame with no complete
-      // buffer behind it, so wire groups and reassembled buffers do not pair.
-      if (PIPELINED_CAPTURES.has(name)) continue;
       const result = replay(parseCapture(fixture(name)).events);
       const frames = result.linEvents.filter((e) => e.kind === 'frame');
       const real: string[][] = [];

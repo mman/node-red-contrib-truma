@@ -51,7 +51,7 @@ so the node can warn when answers might be late. On a Raspberry Pi 4 that delay 
 of about 1.5 ms.
 
 Listening first was also how the protocol was learned. Everything this node says on the bus was
-first observed from a real iNet box - 49 captures, byte for byte - and the responder is held to
+first observed from a real iNet box - 45 captures, byte for byte - and the responder is held to
 them by a test that replays every capture with our code standing in for the box. Before the real
 box was ever unplugged, the same comparison ran live for an hour: **0 mismatches**.
 
@@ -559,12 +559,9 @@ does not fit one frame, so a download takes seven consecutive `0x3C` slots and a
 consecutive `0x3D` slots, with the `0x3D` after a download carrying the acknowledgement. A slot
 nobody answers is simply a header followed by the next break 52 ms later.
 
-**The master rests, and the heater is what stops it.** At rest it runs that cycle for about five
-to seven seconds, then goes silent for ten to twelve, a period of roughly seventeen seconds.
-While the heater is working it runs continuously: two ten-minute recordings of the same bus
-twenty minutes apart, identical but for the burner, settle it — with the heating off there were
-twenty pauses over eight seconds each and a longest of 11.8 s, and with it running on gas the
-longest gap in 5,750 frames was 159 ms. During a pause nothing moves on the bus at all, and
+**The master rests.** At rest it runs that cycle for about five to seven seconds, then goes
+silent for ten to twelve, a period of roughly seventeen seconds; while the heater is working, or
+just after a command, it runs continuously. During a pause nothing moves on the bus at all, and
 whatever sequence was in progress resumes at exactly the point it stopped. That is the
 fourteen-second gap sometimes seen between two upload requests: the same 37 headers lie between
 them as when they are 2.1 s apart, plus one 12.6 s pause. The real iNet box's captures show the
@@ -607,30 +604,6 @@ emulation run on 2026-10-19 began at 1 and every upload was acknowledged.
 
 What is not known: whether the master enforces the specification's response budget - nothing here
 has ever been late enough to find out.
-
-### The master has two schedules, and one of them is a hazard
-
-Every capture up to 2026-11 showed the answer slot immediately after its request. The two
-ten-minute idle recordings of 2026-11-02 show something else: the master **pipelines** the
-transport slots, so the `0x3D` after a request carries the _previous_ request's answer and each
-slave replies one slot later. Two further captures caught it switching from the pipelined schedule
-to the tight one part-way through, once each and never back.
-
-What triggers the switch is not known. The two captures that exchange no status buffer at all
-pipeline from end to end, and every capture carrying a push or an upload runs the tight schedule,
-which looks like the explanation until the two transitions are timed: one falls sixteen seconds
-before its capture's first buffer and the other nine seconds after it.
-
-**This matters for active mode.** The responder answers the next `0x3D` after a request it
-recognises, which is right on the tight schedule and wrong on the pipelined one, where it would
-transmit in another slave's slot. The collision guard does not catch it: the guard watches for
-another device answering _as the iNet box_, and NAD `0x01` and `0x02` are not that. Every write
-this code has made happened to meet the tight schedule - a command cannot be sent until a settings
-push has seeded it, and pushes only happen on the tight one - but with the trigger unknown, that
-is a coincidence rather than a guarantee. The presence duties, which answer identifier polls and
-heartbeats continuously, have no such protection at all. Treat a long-idle bus as unsafe to
-transmit on until the responder learns to wait for its slot; `test/real-capture-app.test.ts`
-measures the two schedules and is what would notice.
 
 ### Things worth knowing, found while building this
 
@@ -893,8 +866,7 @@ measures the two schedules and is what would notice.
   Two quirks. The field is a fan level, and both SMS and the Truma app offer only eco and high, so
   boost is panel-only. And the panel refused to offer boost at a 17 °C setpoint until the target
   was raised to 23 °C — so the mode may not be independent of the target, which anything writing
-  these fields should establish rather than assume. High at 17 °C, sent from the app, was accepted
-  and pushed straight back, so whatever the threshold guards, it is boost alone.
+  these fields should establish rather than assume.
 
 - **`operating_status` does not match the documented table.** A real Combi 6 E reported `0x02`
   while idle and `0x06` then `0x07` as the burner lit. inetbox.py lists `0`, `1`, `4` and `5`.
@@ -930,8 +902,7 @@ it increments by one.
 
 Honest list, because the undecoded bytes are passed through rather than hidden:
 
-- **what makes the master pipeline its transport slots**, which is the one open question with a
-  safety consequence - see [the master's two schedules](#the-master-has-two-schedules-and-one-of-them-is-a-hazard);
+- what makes the master pause and resume;
 - the trailing bytes of `0x17` and `0x08`;
 - why the settings buffer is sent twice, and why the number of uploaded buffers varies between
   sessions for the same change;
@@ -983,19 +954,16 @@ PR SET pairing every slave, the one exchange that disappears once the box is unp
 `real-ac-modes.lin` steps the air conditioner through vent, auto and hot from the panel.
 
 A second campaign on 2026-11-02 and 03 put the real box back and drove it from the Truma app over
-Bluetooth, one setting at a time. `real-energy-*.lin` are five captures walking the energy
-selection gas → electricity 900 → 1800 → mix 1800 → mix 900 → gas, which is what made the energy
-fields writable. `real-timer-heating-set.lin` and its `-stop-only`, `-temp-only` and `-off`
+Bluetooth, one setting at a time. `real-energy-*.lin` are four captures walking the energy
+selection gas → electricity 900, electricity 1800 → mix 1800, mix 1800 → mix 900 and mix 900 →
+gas, which is what made the energy fields writable. `real-timer-heating-set.lin` and its `-stop-only`, `-temp-only` and `-off`
 companions change one timer field at a time, and `real-timer-ac-set.lin` / `-off` do the same for
 the air-conditioning timer: together they settle both write forms. `real-ac-hot-from-app.lin` and
 `real-ac-auto-from-app.lin` attest the last two AC modes by name, and
 `real-ac-cool-long-idle.lin` holds the unit cooling for three minutes to vary the `0x35` read
-form. `real-idle-box-heater-off.lin` and `real-idle-box-heater-on.lin` are ten minutes each of an
-untouched bus with the burner off and on - the pair that settles what stops the master resting,
-and the two captures in which it pipelines its slots from end to end.
-`real-app-heating-over-ac.lin` and `real-panel-ac-over-heating.lin` show the app and the panel each
-refusing to run the furnace and the compressor together, and `real-app-reconnect-silent.lin` is
-the app reconnecting and writing nothing.
+form. `real-app-heating-over-ac.lin` and `real-panel-ac-over-heating.lin` show the app and the
+panel each refusing to run the furnace and the compressor together, and
+`real-app-reconnect-silent.lin` is the app reconnecting and writing nothing.
 `real-reconnect-no-reregistration.lin` is the iNet box being unplugged from a live bus for 50
 seconds and plugged back in, which is what settles whether a restart needs registering again.
 `real-master-reboot.lin` is the whole system powered down and restarted, which is the master's

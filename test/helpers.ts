@@ -6,28 +6,6 @@ export function fixture(name: string): string {
 }
 
 /**
- * Captures recorded while the master was pipelining its transport slots: the
- * 0x3D after a request carries the *previous* request's answer, so each slave
- * replies one slot later than on the schedule every other capture shows.
- *
- * They are set aside by the tests that assume the tight schedule - the shadow
- * oracle, which would have our responder answering in another slave's slot,
- * and the upload segmentation, because in one of them the box began an upload
- * under that schedule and abandoned it, leaving a first frame on the wire with
- * no complete buffer behind it. Everything else still replays them, and
- * `real-capture-app.test.ts` asserts the behaviour itself.
- *
- * Two of the four pipeline from end to end; two caught the master switching to
- * the tight schedule part-way, once and never back.
- */
-export const PIPELINED_CAPTURES: ReadonlySet<string> = new Set([
-  'real-idle-box-heater-off.lin',
-  'real-idle-box-heater-on.lin',
-  'real-energy-el900-to-el1800.lin',
-  'real-app-high-at-17.lin',
-]);
-
-/**
  * Parse a loose hex string into bytes. Whitespace and newlines are ignored, so
  * frames can be written inline the way they appear in a capture or a log.
  */

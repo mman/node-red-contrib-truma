@@ -8,16 +8,16 @@ from this file alone.
 
 **A second capture campaign, and one new blocker.** The real iNet box was put back on the bus on
 2026-11-02 and driven from the Truma app over Bluetooth, one setting at a time, with Node-RED
-stopped so `tools/capture-remote.sh` had the port. Twenty-one captures were promoted to fixtures
-(49 `real-*.lin` in all) and the suite is 1,061 tests.
+stopped so `tools/capture-remote.sh` had the port. Seventeen captures were promoted to fixtures
+(45 `real-*.lin` in all) and the suite is over 1,000 tests.
 
 What the session closed:
 
 - **Energy source and electric power are writable.** New `energy` intent section
   (`{"energy":{"source":"mix","power":1800}}`), with the app's own coupling: gas is always 0 W, an
   electric source keeps the power running or takes 900 W, a power alone needs an electric source.
-  Five captures walk gas → el 900 → el 1800 → mix 1800 → mix 900 → gas and the planner reproduces
-  each one's uploads byte for byte.
+  Four captures walk gas → el 900, el 1800 → mix 1800, mix 1800 → mix 900 and mix 900 → gas, and
+  the planner reproduces each one's uploads byte for byte.
 - **Both forms of all six commands are decoded.** The write forms `0x3C`, `0x3E`, `0x34`, `0x36`
   from the box's uploads, the read forms `0x35` and `0x37` - previously left undecoded on purpose -
   pinned against the settings buffer or frame `0x17` beside them. `CommandSpec` now carries
@@ -26,31 +26,27 @@ What the session closed:
   `0x77` is what the box writes whenever the mode is auto and cannot be asked for (the app greys
   the selector out). Bytes 0-1 of `0x17` are settled as the unit's own sensor - the same value sits
   at `0x08` of the `0x35` read form.
-- **The master rests only while the heater is idle.** Two ten-minute recordings, identical but for
-  the burner: twenty pauses over 8 s with it off, longest gap 159 ms with it running.
 - **Mutual exclusion is the hardware's too**, not only our policy: the panel drops the room heating
   when the AC goes to cool, and the app uploads an AC-off buffer before a heating-on.
 - Negatives, each costing a capture and worth not repeating: the box never writes the clock
   (`0x14` in no capture, and an app reconnect writes nothing); no energy timer in the app, so
   `0x40`/`0x41` stays panel-only; fan-only ventilation and boost are panel-only.
 
-**The blocker: the master has two schedules.** Four captures show it pipelining the transport
-slots - the `0x3D` after a request carries the _previous_ request's answer, so each slave replies
-one slot later. Our responder answers the next `0x3D`, so on such a bus it would transmit in NAD
-`0x01`'s or `0x02`'s slot, and the collision guard would not catch it (it watches for another
-device answering _as the iNet box_). The two captures with no status buffer at all pipeline from
-end to end; two more caught the switch to the tight schedule mid-recording, once and never back;
-the trigger is unknown - one transition falls 16 s before that capture's first buffer and the
-other 9 s after it. Every write this code has made met the tight schedule, because a command
-needs a settings push to seed it and pushes only happen there, but that is a coincidence, not a
-guarantee. The presence duties have no such protection.
+**One capture mistake, and what it cost.** Three of the day's recordings turned out to be missing
+frames: `pkill` on a running `tools/capture-remote.sh` leaves the remote recorder alive for the
+rest of its own `timeout`, so an orphan held `/dev/serial0` and the two readers split the byte
+stream - the exact failure the README warns about. A 30-minute capture killed at 15:22 shadowed
+everything recorded until ~15:52, and a second kill the next day shadowed a few minutes more.
+Four captures were deleted - the three with provable gaps, and one that began inside the window
+and whose answers only settled part-way through, which is the orphan expiring mid-recording. The
+first clean capture of each day is the first one started after its window closed.
 
-So, before P4 or any further unattended active running: **teach the slave to wait for its slot**.
-The shape of a fix is to count 0x3D slots since the request and hold the answer when the bus is
-pipelined, detecting which schedule is running from whether the slot after a request carries
-another NAD's answer. `test/real-capture-app.test.ts` measures both schedules and the four
-fixtures are in `test/helpers.ts`'s `PIPELINED_CAPTURES`, set aside by the shadow oracle until
-then.
+They nearly cost more than three files. Before the loss was found they had been read as evidence
+that the master runs a second, pipelined schedule, and that was written up as a blocker against
+active mode. The giveaway was that the _master's own_ segmented messages had gaps in them, which
+no protocol behaviour can explain. `test/real-capture.test.ts` now asserts that no real fixture
+has such a gap, so a lossy recording cannot be promoted again, and `tools/capture-remote.sh`
+refuses to record when something already holds the port.
 
 ## Status as of 2026-10-22
 
@@ -164,13 +160,7 @@ rebuilt; and Tailscale subnet routing was advertised with IP forwarding off.
 - The bus is currently without any iNet box between sessions. The CP Plus polls for one
   indefinitely and takes it back without registration; no harm in leaving it.
 
-### Remaining, in order (revised 2026-11-03)
-
-0. **The pipelined schedule** - see the status section above. This now comes before P4: it is the
-   one open question with a safety consequence, and it bears on every minute the node spends in
-   active mode on a quiet bus.
-
-### Remaining, as planned on 2026-10-22
+### Remaining, in order
 
 1. **P3** - install into Node-RED (ask first), restart, verify the node appears in passive mode,
    then set mode `active` + confirmation in the editor. Check: redeploy twice (port re-acquired),

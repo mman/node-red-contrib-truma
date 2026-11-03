@@ -22,7 +22,7 @@ import { TrumaDecoder, TRUMA_NAD, type TrumaEvent } from '../src/truma/decoder.j
 import { TrumaSlave, type PreparedResponse, type SlaveNotice } from '../src/truma/slave.js';
 import type { TrumaCommandInput } from '../src/truma/command.js';
 import { decodeStatusBuffer, encodeStatusBuffer } from '../src/truma/statusbuffer.js';
-import { PIPELINED_CAPTURES, fixture, hex, toHex } from './helpers.js';
+import { fixture, hex, toHex } from './helpers.js';
 
 interface Observed {
   id: number;
@@ -232,9 +232,7 @@ function verdict(observed: Observed[], modelled: boolean) {
  * (`bus-nobox-idle.lin`), or the poll assertions below fail on it.
  */
 const REAL = readdirSync(join(__dirname, 'fixtures'))
-  .filter(
-    (f) => f.startsWith('real-') && f.endsWith('.lin') && !PIPELINED_CAPTURES.has(f),
-  )
+  .filter((f) => f.startsWith('real-') && f.endsWith('.lin'))
   .sort();
 
 /** Fixtures in which the real box carried out commands, and what those commands were. */

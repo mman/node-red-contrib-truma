@@ -8,7 +8,6 @@
  *  - the energy selection as the app writes it, two rounds for a change of
  *    source and one for a change of power, with no 0x36 anywhere;
  *  - the AC modes hot and auto by name, and the fan the box writes for auto;
- *  - that the master rests only while the heater is idle;
  *  - what the app, the box and the panel each do about heating and cooling
  *    at once;
  *  - and three things the app cannot do: write the clock, choose a fan in
@@ -31,7 +30,7 @@ import {
 } from '../src/truma/fields.js';
 import { tempFromCode } from '../src/truma/conversions.js';
 import { AC_FAN_AUTO } from '../src/truma/command.js';
-import { PIPELINED_CAPTURES, fixture, toHex } from './helpers.js';
+import { fixture, toHex } from './helpers.js';
 
 type Replayed = ReturnType<typeof replay>;
 type BufferEvent = Extract<Replayed['trumaEvents'][number], { kind: 'status-buffer' }>;
@@ -60,27 +59,14 @@ const last = <T>(xs: T[]): T => {
   return xs[xs.length - 1]!;
 };
 
-/** Gaps between consecutive frames on the wire, in ms. */
-const gaps = (result: Replayed): number[] => {
-  const times = result.linEvents
-    .filter((e) => e.kind === 'frame' || e.kind === 'unanswered-header')
-    .map((e) => e.tMs);
-  return times.slice(1).map((t, i) => t - times[i]!);
-};
-
 const REAL = readdirSync(join(__dirname, 'fixtures'))
   .filter((f) => f.startsWith('real-') && f.endsWith('.lin'))
   .sort();
 
 describe('real captures: the read forms 0x35 and 0x37 agree with the settings beside them', () => {
   /**
-   * Every value the two read forms repeat must equal what the settings
-   * buffer pushed just before or just after says - the CP Plus applies one
-   * change at a time and pushes between, so one of the two neighbours is the
-   * same moment. Temperatures may drift a tenth or two in between.
-   */
-  /**
-   * Only pushes close in time count. A settings push can be a minute from the
+   * Every value the two read forms repeat must equal what the settings buffer
+   * pushed beside it says. Only pushes close in time count. A settings push can be a minute from the
    * buffer beside it, and across that minute the boiler cools by degrees and
    * a setting may have changed; comparing against one that far away tests the
    * drift, not the layout.
@@ -182,9 +168,7 @@ describe('real captures: the read forms 0x35 and 0x37 agree with the settings be
           // Only across a stable stretch, as above: where the operator was
           // stepping through the modes, a push seconds behind the frames has
           // no single state to be right about.
-          const pairs = new Set(
-            near.map((a) => `${a.fields.mode.code}/${a.fields.fanSpeed.code}`),
-          );
+          const pairs = new Set(near.map((a) => `${a.fields.mode.code}/${a.fields.fanSpeed.code}`));
           if (pairs.size > 1) continue;
           checked += 1;
           expect(
@@ -235,7 +219,10 @@ describe('real captures: the read forms 0x35 and 0x37 agree with the settings be
       const result = load(name);
       for (const e of [...buffers(result, 0x35), ...buffers(result, 0x37)]) {
         expect(e.buffer.checksumOk, `${name} at ${e.tMs}`).toBe(true);
-        expect(e.buffer.spec, `${name}: cid 0x${e.buffer.cid.toString(16)} has a layout`).toBeDefined();
+        expect(
+          e.buffer.spec,
+          `${name}: cid 0x${e.buffer.cid.toString(16)} has a layout`,
+        ).toBeDefined();
       }
     }
   });
@@ -244,7 +231,6 @@ describe('real captures: the read forms 0x35 and 0x37 agree with the settings be
 describe('real captures: the energy selection as the app writes it', () => {
   const chain = [
     ['real-energy-gas-to-el900.lin', 0b10, 900],
-    ['real-energy-el900-to-el1800.lin', 0b10, 1800],
     ['real-energy-el1800-to-mix1800.lin', 0b11, 1800],
     ['real-energy-mix1800-to-mix900.lin', 0b11, 900],
     ['real-energy-mix900-to-gas.lin', 0b01, 0],
@@ -405,7 +391,8 @@ describe('real captures: the air-conditioning timer written from the app', () =>
   it('uploads the 18-byte write form with the schedule at 0x0C', () => {
     const ups = uploads(load('real-timer-ac-set.lin'), COMMAND_AC_TIMER.cidWrite);
     expect(ups.length).toBeGreaterThanOrEqual(3);
-    for (const u of ups) expect(u.hex).toBe('05 00 72 01 86 0b 00 00 00 00 00 00 01 11 04 27 14 00');
+    for (const u of ups)
+      expect(u.hex).toBe('05 00 72 01 86 0b 00 00 00 00 00 00 01 11 04 27 14 00');
     const f = last(ups).fields;
     expect(f.ac_timer_mode).toBe(0x05);
     expect(f.ac_timer_fan_speed).toBe(0x72);
@@ -486,164 +473,6 @@ describe('real captures: AC hot and auto, set by name from the app', () => {
   });
 });
 
-describe('real captures: the master rests only while the heater is idle', () => {
-  // Neither capture contains a settings buffer at all - ten minutes of an
-  // untouched bus, and the CP Plus pushes those only on a change or to a box
-  // that asks - so the heater's state here is read from the display frames,
-  // which are broadcast every cycle.
-  it('pauses ten seconds and more, repeatedly, with the heating off', () => {
-    const result = load('real-idle-box-heater-off.lin');
-    expect(result.state.display.cpPlusDisplayStatus).toMatchObject({ code: 0x20 });
-    expect(result.state.display.targetTempRoom).toBeNull();
-    const pauses = gaps(result).filter((ms) => ms > 8000);
-    expect(pauses.length).toBeGreaterThanOrEqual(15);
-    expect(Math.max(...pauses)).toBeLessThan(13000);
-  });
-
-  it('never pauses with the burner running', () => {
-    const result = load('real-idle-box-heater-on.lin');
-    expect(result.state.display.cpPlusDisplayStatus).toMatchObject({ label: 'heating on' });
-    expect(result.state.display.targetTempRoom).toBe(19);
-    const g = gaps(result);
-    expect(g.length).toBeGreaterThan(2000);
-    expect(Math.max(...g)).toBeLessThan(1000);
-  });
-
-  it('is the same bus either way, so the pause is the heater’s doing', () => {
-    // Same installation, same box, twenty minutes apart: only the burner
-    // differs, which is what makes this a cause rather than a correlation.
-    for (const name of ['real-idle-box-heater-off.lin', 'real-idle-box-heater-on.lin']) {
-      const result = load(name);
-      expect(result.state.meta.inetboxPresent, name).toBe(true);
-      // The heating capture carries one genuine single-bit error in 5,750
-      // frames - the second ever recorded on this bus - which the framer
-      // reports and carries straight on from.
-      expect(result.stats.checksumBad, name).toBeLessThanOrEqual(1);
-    }
-    expect(load('real-idle-box-heater-off.lin').stats.checksumBad).toBe(0);
-    expect(load('real-idle-box-heater-on.lin').stats.checksumBad).toBe(1);
-  });
-});
-
-/**
- * Two master schedules, and why one of them is a blocker.
- *
- * Every capture up to 2026-11 showed the answer slot immediately after its
- * request: `… 3C 3D 17 3C 3D 18 3C 3D …`. The two 2026-11 idles show the
- * master **pipelining** instead - the 0x3D after a request carries the
- * *previous* request's answer, so each slave replies one slot later - and two
- * further captures caught it switching from the pipelined schedule to the
- * tight one mid-recording, once each and never back.
- *
- * What triggers the switch is **not known**. The two captures that contain no
- * status buffer at all pipeline from end to end, and every capture carrying a
- * push or an upload is tight, which looks like an explanation until the two
- * transitions are timed: one falls sixteen seconds before that capture's first
- * buffer and the other nine seconds after it. So "the bus wakes for business"
- * is the shape of it at best, and nothing here pins the cause.
- *
- * That makes it a blocker rather than a curiosity. Our responder answers the
- * next 0x3D, so on a pipelined bus it would transmit in another slave's slot -
- * a collision - and since the trigger is unknown, nothing lets us assume the
- * bus is tight at the moment active mode arms. Every write this code has made
- * happened to meet the tight schedule; none of them proves the next one will.
- */
-describe('real captures: the master sometimes pipelines its transport slots', () => {
-  /** Each answer to the broadcast poll for our identifier: how many 0x3D slots it waited, and when. */
-  const answers = (name: string): { slots: number; tMs: number }[] => {
-    const result = load(name);
-    const out: { slots: number; tMs: number }[] = [];
-    let waiting = false;
-    let slots = 0;
-    for (const e of result.linEvents) {
-      if (e.kind !== 'frame') continue;
-      if (e.id === LIN_ID.TP_MASTER_TO_SLAVE) {
-        if (toHex(e.data) === '7f 06 b2 00 17 46 00 1f') {
-          waiting = true;
-          slots = 0;
-        }
-        continue;
-      }
-      if (e.id !== LIN_ID.TP_SLAVE_TO_MASTER || !waiting) continue;
-      slots += 1;
-      if (toHex(e.data).startsWith('03 06 f2 17 46 00 1f')) {
-        out.push({ slots, tMs: e.tMs });
-        waiting = false;
-      }
-    }
-    return out;
-  };
-  const commonest = (xs: number[]) =>
-    [...xs.reduce((m, x) => m.set(x, (m.get(x) ?? 0) + 1), new Map<number, number>())].sort(
-      (a, b) => b[1] - a[1],
-    )[0]![0];
-  /** When the first status buffer of a capture was exchanged, in either direction. */
-  const firstBufferTMs = (name: string): number | undefined => buffers(load(name))[0]?.tMs;
-
-  const BUFFER_FREE = ['real-idle-box-heater-off.lin', 'real-idle-box-heater-on.lin'];
-  const SWITCHED = ['real-energy-el900-to-el1800.lin', 'real-app-high-at-17.lin'];
-
-  it('is the same four captures the tests that assume the tight schedule set aside', () => {
-    expect([...PIPELINED_CAPTURES].sort()).toEqual([...BUFFER_FREE, ...SWITCHED].sort());
-  });
-
-  it('pipelines throughout the two captures that exchange no status buffer at all', () => {
-    for (const name of BUFFER_FREE) {
-      expect(buffers(load(name)), name).toEqual([]);
-      const a = answers(name);
-      expect(a.length, name).toBeGreaterThan(50);
-      expect(commonest(a.map((x) => x.slots)), name).toBe(2);
-      // Most are exactly two; the strays are answers that span a pause, where
-      // other slaves' slots pile up in between.
-      expect(a.filter((x) => x.slots === 2).length / a.length, name).toBeGreaterThan(0.9);
-    }
-  });
-
-  it('runs the tight schedule in every capture that carries a buffer', () => {
-    let checked = 0;
-    for (const name of REAL) {
-      if (BUFFER_FREE.includes(name) || SWITCHED.includes(name)) continue;
-      const a = answers(name);
-      if (a.length < 5) continue;
-      checked += 1;
-      expect(commonest(a.map((x) => x.slots)), name).toBe(1);
-    }
-    expect(checked).toBeGreaterThan(30);
-  });
-
-  it('switches the one way only, pipelined first and tight thereafter', () => {
-    for (const name of SWITCHED) {
-      // Answers that waited more than two slots span a pause or the capture's
-      // own start, and say nothing about the schedule.
-      const slots = answers(name)
-        .filter((x) => x.slots <= 2)
-        .map((x) => x.slots);
-      const firstTight = slots.indexOf(1);
-      expect(firstTight, `${name} has a pipelined stretch`).toBeGreaterThan(0);
-      expect(slots.slice(0, firstTight), name).toEqual(new Array(firstTight).fill(2));
-      // And never back: one transition per capture, in one direction.
-      expect(slots.slice(firstTight), `${name} stays tight`).toEqual(
-        new Array(slots.length - firstTight).fill(1),
-      );
-    }
-  });
-
-  it('is not explained by the first status buffer, in either direction', () => {
-    // Recorded rather than asserted away: if the trigger is ever found, this
-    // is the test that should stop making sense.
-    const offsets = SWITCHED.map((name) => {
-      const first = firstBufferTMs(name);
-      expect(first, name).toBeDefined();
-      const transition = answers(name)
-        .filter((x) => x.slots <= 2)
-        .find((x) => x.slots === 1)!.tMs;
-      return transition - first!;
-    });
-    expect(offsets.some((d) => d < -10_000)).toBe(true);
-    expect(offsets.some((d) => d > 5_000)).toBe(true);
-  });
-});
-
 describe('real captures: heating and cooling at once, from the app and from the panel', () => {
   it('the app switches the AC off itself before switching the heating on', () => {
     const result = load('real-app-heating-over-ac.lin');
@@ -690,9 +519,7 @@ describe('real captures: what the app cannot do', () => {
   it('writes nothing to the bus when it reconnects, the clock included', () => {
     const result = load('real-app-reconnect-silent.lin');
     expect(uploads(result)).toEqual([]);
-    const flags = new Set(
-      result.trumaEvents.map((e) => (e.kind === 'data-pending' ? e.flag : -1)),
-    );
+    const flags = new Set(result.trumaEvents.map((e) => (e.kind === 'data-pending' ? e.flag : -1)));
     expect(flags.has(0xff)).toBe(false);
     expect(flags.has(0xfe)).toBe(true);
     expect(buffers(result, 0x15).length).toBeGreaterThan(0);
@@ -702,14 +529,6 @@ describe('real captures: what the app cannot do', () => {
     for (const name of REAL) {
       expect(buffers(load(name), 0x14), name).toEqual([]);
     }
-  });
-
-  it('offers eco and high but not boost, and high at 17 °C is accepted', () => {
-    const result = load('real-app-high-at-17.lin');
-    const ups = uploads(result, COMMAND_STATUS.cidWrite);
-    expect(ups.map((u) => u.hex)).toEqual(['54 0b 0a 00 00 00 00 00 00 00 01 01']);
-    expect(result.state.settings.heatingMode).toMatchObject({ label: 'high' });
-    expect(result.state.settings.targetTempRoom).toBe(17);
   });
 
   it('switches the heating off as two settings uploads and nothing else', () => {

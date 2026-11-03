@@ -1822,9 +1822,8 @@ describe('real captures: framing is chunk-independent on every fixture', () => {
    * of noise arriving in one chunk is reported as one discarded event and the
    * same bytes arriving singly as several. That is a property of when it
    * reports, not of what it framed: the bytes, their order and the total are
-   * identical either way, and the accounting below asserts the total. Four of
-   * the 2026-11 captures begin mid-frame and two contain a header whose break
-   * was lost, which is what brought it to light.
+   * identical either way, and the accounting below asserts the total. Three of
+   * the 2026-11 captures begin mid-frame, which is what brought it to light.
    */
   const merged = (events: readonly { kind: string; bytes?: Uint8Array }[]) => {
     const out: { kind: string; bytes?: Uint8Array }[] = [];
@@ -1859,6 +1858,50 @@ describe('real captures: framing is chunk-independent on every fixture', () => {
 
   it('covers every real fixture', () => {
     expect(names.length).toBeGreaterThan(20);
+  });
+
+  /**
+   * The guard against a lossy recording reaching the corpus.
+   *
+   * A segmented transfer is one message sent over consecutive slots: a first
+   * frame `0x1n` and then `0x21`, `0x22`, … in order. Neither the master nor a
+   * slave can skip a frame of its own message, so a gap in that run is not
+   * protocol behaviour - it is bytes the recorder never saw.
+   *
+   * Three captures from 2026-11-02/03 had exactly that, 29 to 47 gaps each,
+   * because `pkill` on a running `tools/capture-remote.sh` leaves the remote
+   * recorder alive for the rest of its own timeout and the two readers split
+   * the byte stream. They were read, for a while, as evidence that the master
+   * runs a second schedule in which slaves answer a slot later - a protocol
+   * finding that never happened. This is what would have caught it on the
+   * first run, and the master's own direction is the one that proves it: the
+   * CP Plus cannot be late answering itself.
+   */
+  it('has no gaps inside a segmented transfer, in either direction', () => {
+    for (const name of names) {
+      const result = replay(parseCapture(fixture(name)).events);
+      for (const id of [LIN_ID.TP_MASTER_TO_SLAVE, LIN_ID.TP_SLAVE_TO_MASTER]) {
+        let expected: number | null = null;
+        const gaps: string[] = [];
+        for (const e of result.linEvents) {
+          if (e.kind !== 'frame' || e.id !== id) continue;
+          const pci = e.data[1]!;
+          if ((pci & 0xf0) === 0x10) {
+            expected = 0x21;
+            continue;
+          }
+          if ((pci & 0xf0) !== 0x20 || expected === null) continue;
+          if (pci !== expected)
+            gaps.push(
+              `${e.tMs.toFixed(0)}ms expected 0x${expected.toString(16)} got 0x${pci.toString(16)}`,
+            );
+          expected = pci + 1;
+        }
+        expect(gaps, `${name} id 0x${id.toString(16)}: frames missing from the recording`).toEqual(
+          [],
+        );
+      }
+    }
   });
 
   for (const name of names) {

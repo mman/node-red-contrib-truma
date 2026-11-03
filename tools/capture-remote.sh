@@ -26,6 +26,27 @@ mkdir -p "$(dirname "$OUT")"
 # trip through two shells.
 NOTE_B64="$(printf '%s' "$NOTE" | base64 | tr -d '\n')"
 
+# Refuse to record while anything else holds the serial device.
+#
+# Two readers on one device silently split the byte stream: each gets some of
+# the bytes and neither gets a usable capture. On 2026-11-02 three recordings
+# were lost that way - a previous run had been killed locally, and because the
+# remote recorder runs under its own `timeout` it outlived the connection and
+# went on consuming bytes for the rest of its original duration. The captures
+# still decoded, still checksummed, and were misread for a while as a protocol
+# discovery. Far better to refuse than to record half a bus.
+#
+# `fuser` exits non-zero when nothing holds the device, which is the pass.
+if ssh -T -o BatchMode=yes -o ConnectTimeout=10 "$HOST" \
+     "sudo -n fuser '${PORT}' >/dev/null 2>&1 || fuser '${PORT}' >/dev/null 2>&1"; then
+  echo "error: something on ${HOST} already has ${PORT} open." >&2
+  echo "       Two readers split the byte stream, so the capture would be incomplete." >&2
+  echo "       Find it with: ssh ${HOST} 'sudo fuser -v ${PORT}'" >&2
+  echo "       A recorder killed locally can outlive its ssh session; wait for its" >&2
+  echo "       timeout to expire or kill it on the remote host." >&2
+  exit 1
+fi
+
 echo "recording ${SECONDS_TO_RUN}s from ${HOST}:${PORT} -> ${OUT}" >&2
 
 # The recorder runs under `timeout` with a margin over its own duration.
