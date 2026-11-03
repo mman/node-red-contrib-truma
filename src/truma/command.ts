@@ -10,18 +10,31 @@
  *    itself pushed this session, never from memory. inetbox.py enforces the
  *    same rule as `can_send_updates`. The write form zero-fills whatever is
  *    not supplied, which is why seeding is not optional.
- *  - One heating command is four uploads, in a fixed order the real box never
- *    varied: the energy buffer (0x36), the settings buffer (0x32) twice, and
- *    the air-conditioning buffer (0x34); all three carry the new water
- *    setpoint and the same energy mix. An AC change is the 0x34 buffer twice.
+ *  - The upload sequence is the box's choice, not the CP Plus's demand. One
+ *    session's heating command was four uploads in a fixed order - the energy
+ *    buffer (0x36), the settings buffer (0x32) twice, and the air-conditioning
+ *    buffer (0x34) - and an AC change the 0x34 buffer twice; a later session's
+ *    box sent no 0x36 at all, one 0x34 per AC change, and 0x32 then 0x34 for
+ *    an energy change. The CP Plus accepted every variant. What is kept here:
+ *    the four-buffer heating sequence, which this code has proven on the real
+ *    bus, and the box's own shortest sequences for the rest. All three buffer
+ *    kinds carry the new water setpoint and the same energy mix and power.
  *    The box writes the AC setpoint as zero for off and for vent, even while
- *    frame 0x17 still shows one - which only the captures could tell us.
+ *    frame 0x17 still shows one, and the fan as 0x77 whenever the mode is
+ *    auto - which only the captures could tell us.
  *
  * Pure: values in, validated values and byte buffers out.
  */
 
 import { AC_FAN_SPEED, AC_MODE } from './ac.js';
-import { HEATING_MODE, TARGET_TEMP_WATER_VALUES, tempFromCode, tempToCode } from './conversions.js';
+import {
+  EL_POWER_LEVELS,
+  ENERGY_MIX,
+  HEATING_MODE,
+  TARGET_TEMP_WATER_VALUES,
+  tempFromCode,
+  tempToCode,
+} from './conversions.js';
 import {
   COMMAND_AC,
   COMMAND_ENERGY,
@@ -36,6 +49,7 @@ export type HeatingModeLabel = 'off' | 'eco' | 'high' | 'boost';
 export type WaterLabel = 'off' | 'eco' | 'hot' | 'boost';
 export type AcModeLabel = 'off' | 'vent' | 'cool' | 'hot' | 'auto';
 export type AcFanLabel = 'low' | 'mid' | 'high' | 'night';
+export type EnergySourceLabel = 'gas' | 'electricity' | 'mix';
 
 /** What a flow may ask for. Every field optional; omitted ones keep their current value. */
 export interface TrumaCommandInput {
@@ -49,6 +63,11 @@ export interface TrumaCommandInput {
     fanSpeed?: AcFanLabel;
     /** °C, or null for none. */
     targetTemp?: number | null;
+  };
+  energy?: {
+    source?: EnergySourceLabel;
+    /** Watts, 900 or 1800; only with electricity or mix. */
+    power?: number;
   };
 }
 
@@ -76,7 +95,7 @@ export interface WriteValues {
 
 export interface ValidatedCommand {
   /** Which appliance the request touched; decides the upload sequence. */
-  touches: { heating: boolean; ac: boolean };
+  touches: { heating: boolean; ac: boolean; energy: boolean };
   values: WriteValues;
   requested: TrumaCommandInput;
 }
@@ -101,6 +120,10 @@ export const ROOM_TEMP_MIN = 5;
 export const ROOM_TEMP_MAX = 30;
 export const AC_TEMP_MIN = 16;
 export const AC_TEMP_MAX = 30;
+/** The electric power the heater runs at on shore power; 0 belongs to gas alone. */
+export const EL_POWERS: readonly number[] = EL_POWER_LEVELS.filter((w) => w > 0);
+/** The power an electric source gets when none was asked for and none is running. */
+export const DEFAULT_EL_POWER = 900;
 
 const HEATING_MODE_CODES: Record<HeatingModeLabel, number> = {
   off: 0,
@@ -112,6 +135,13 @@ const WATER_LABELS: Record<WaterLabel, number> = { off: 0, eco: 40, hot: 60, boo
 const AC_MODE_CODES: Record<AcModeLabel, number> = { off: 0, vent: 4, cool: 5, hot: 6, auto: 7 };
 const AC_FAN_CODES: Record<AcFanLabel, number> = { low: 0x71, mid: 0x72, high: 0x73, night: 0x74 };
 const AC_FAN_OFF = 0x70;
+/** What the box writes for the fan in auto mode: the unit chooses. */
+export const AC_FAN_AUTO = 0x77;
+const ENERGY_SOURCE_CODES: Record<EnergySourceLabel, number> = {
+  gas: 0b01,
+  electricity: 0b10,
+  mix: 0b11,
+};
 
 /** A command id and the 12-byte write-form payload to upload under it. Counter assigned later. */
 export interface UploadBuffer {
@@ -125,6 +155,8 @@ export function describeValues(v: WriteValues): Record<string, unknown> {
     targetTempRoom: tempFromCode(v.target_temp_room),
     heatingMode: HEATING_MODE[v.heating_mode] ?? v.heating_mode,
     targetTempWater: tempFromCode(v.target_temp_water),
+    energySource: ENERGY_MIX[v.energy_mix] ?? v.energy_mix,
+    elPowerLevel: v.el_power_level,
     acMode: AC_MODE[v.ac_mode] ?? v.ac_mode,
     acFanSpeed: AC_FAN_SPEED[v.ac_fan_speed] ?? v.ac_fan_speed,
     acTargetTemp: tempFromCode(v.ac_target_temp),
@@ -133,17 +165,21 @@ export function describeValues(v: WriteValues): Record<string, unknown> {
 
 /** The writable values currently in force, read out of a seed. */
 export function seedValues(seed: WriteSeed): WriteValues {
-  const s = decodeFieldsToObject(COMMAND_STATUS, seed.status);
+  const s = decodeFieldsToObject(COMMAND_STATUS, seed.status, 'read');
   const num = (v: unknown) => (typeof v === 'number' ? v : 0);
+  const acMode = seed.ac?.mode ?? 0;
   return {
     target_temp_room: num(s.target_temp_room),
     heating_mode: num(s.heating_mode),
     target_temp_water: num(s.target_temp_water),
     energy_mix: num(s.energy_mix),
     el_power_level: num(s.el_power_level),
-    ac_mode: seed.ac?.mode ?? 0,
-    ac_fan_speed: seed.ac?.fanSpeed ?? 0x71,
-    ac_target_temp: seed.ac && acCarriesSetpoint(seed.ac.mode) ? tempToCode(seed.ac.targetTemp) : 0,
+    ac_mode: acMode,
+    // Frame 0x17 reports the speed the unit actually picked; the box writes
+    // "let it pick" whenever the mode is auto, so a write merged into an auto
+    // seed must carry that, not the momentary speed.
+    ac_fan_speed: acMode === AC_MODE_CODES.auto ? AC_FAN_AUTO : (seed.ac?.fanSpeed ?? 0x71),
+    ac_target_temp: seed.ac && acCarriesSetpoint(acMode) ? tempToCode(seed.ac.targetTemp) : 0,
   };
 }
 
@@ -157,6 +193,24 @@ function acCarriesSetpoint(mode: number): boolean {
 }
 
 /**
+ * Whether frame 0x17 reports what an AC write asked for. The fan is compared
+ * only where the write chose it: not when the unit is off, and not in auto,
+ * where the write says "choose" and the frame reports the choice.
+ */
+export function acReportMatches(
+  v: WriteValues,
+  report: { mode: number; fanSpeed: number; targetTemp: number | null },
+): boolean {
+  const wantTarget = v.ac_target_temp === 0 ? null : tempFromCode(v.ac_target_temp);
+  const fanChosen = v.ac_mode !== 0 && v.ac_fan_speed !== AC_FAN_AUTO;
+  return (
+    report.mode === v.ac_mode &&
+    (!fanChosen || report.fanSpeed === v.ac_fan_speed) &&
+    (wantTarget === null || report.targetTemp === wantTarget)
+  );
+}
+
+/**
  * Check a request against the seed and the rules, and merge it.
  *
  * The rules are inetbox.py's, learned on real hardware: a room target below
@@ -164,7 +218,9 @@ function acCarriesSetpoint(mode: number): boolean {
  * target gets the default; water takes only the four values the panel
  * offers. A boost at a low target is sent as asked - the panel refused one at
  * 17 °C once, but the threshold is unknown, so its answer is reported rather
- * than guessed.
+ * than guessed. Gas takes no electric power and the electric sources need
+ * one, as the app sends them; the fan cannot be chosen in auto, as the app
+ * will not let it be.
  */
 export function validateCommand(
   input: TrumaCommandInput,
@@ -180,8 +236,9 @@ export function validateCommand(
       input.heatingMode !== undefined ||
       input.targetTempWater !== undefined,
     ac: input.ac !== undefined && Object.keys(input.ac).length > 0,
+    energy: input.energy !== undefined && Object.keys(input.energy).length > 0,
   };
-  if (!touches.heating && !touches.ac) errors.push('nothing to set');
+  if (!touches.heating && !touches.ac && !touches.energy) errors.push('nothing to set');
 
   if (!seed) {
     errors.push('no settings buffer from the CP Plus yet; a write needs one to merge into');
@@ -249,6 +306,21 @@ export function validateCommand(
       }
     }
   }
+  if (input.energy) {
+    if (input.energy.source !== undefined && !(input.energy.source in ENERGY_SOURCE_CODES)) {
+      errors.push(
+        `energy.source must be one of gas, electricity, mix; got ${JSON.stringify(input.energy.source)}`,
+      );
+    }
+    if (input.energy.power !== undefined && !EL_POWERS.includes(input.energy.power)) {
+      errors.push(
+        `energy.power must be one of ${EL_POWERS.join(', ')} W; got ${JSON.stringify(input.energy.power)}`,
+      );
+    }
+    if (input.energy.source === 'gas' && input.energy.power !== undefined) {
+      errors.push('energy.power cannot be set with energy.source gas; gas takes no electric power');
+    }
+  }
   if (errors.length > 0 || !seed) return { ok: false, errors };
 
   const values = seedValues(seed);
@@ -275,6 +347,31 @@ export function validateCommand(
 
   if (water !== undefined) values.target_temp_water = tempToCode(water === 0 ? null : water);
 
+  if (input.energy) {
+    // Source and power are coupled the way the app sends them: gas is always
+    // 0 W, and the electric sources carry the power already running, or the
+    // default when none was. A power alone needs an electric source to apply to.
+    if (input.energy.source !== undefined) {
+      values.energy_mix = ENERGY_SOURCE_CODES[input.energy.source];
+    }
+    const electric = values.energy_mix !== ENERGY_SOURCE_CODES.gas;
+    if (input.energy.power !== undefined) {
+      if (!electric) {
+        return {
+          ok: false,
+          errors: [
+            'energy.power needs energy.source electricity or mix; the heater is on gas',
+          ],
+        };
+      }
+      values.el_power_level = input.energy.power;
+    } else if (!electric) {
+      values.el_power_level = 0;
+    } else if (values.el_power_level === 0) {
+      values.el_power_level = DEFAULT_EL_POWER;
+    }
+  }
+
   if (input.ac) {
     if (input.ac.mode !== undefined) values.ac_mode = AC_MODE_CODES[input.ac.mode];
     if (input.ac.fanSpeed !== undefined) values.ac_fan_speed = AC_FAN_CODES[input.ac.fanSpeed];
@@ -282,6 +379,20 @@ export function validateCommand(
     // upload in the captures carried it, while a heating command with the AC
     // already off carried whatever fan speed frame 0x17 showed.
     if (input.ac.mode === 'off') values.ac_fan_speed = AC_FAN_OFF;
+    if (values.ac_mode === AC_MODE_CODES.auto) {
+      // The app greys the fan out in auto, and every auto upload ever seen
+      // - two from the panel, two from the app - carried 0x77.
+      if (input.ac.fanSpeed !== undefined) {
+        return {
+          ok: false,
+          errors: ['ac.fanSpeed cannot be set in auto mode; the unit chooses its own speed'],
+        };
+      }
+      values.ac_fan_speed = AC_FAN_AUTO;
+    } else if (values.ac_fan_speed === AC_FAN_AUTO) {
+      // Leaving auto for a mode that needs a speed, without naming one.
+      values.ac_fan_speed = input.ac.mode === 'off' ? AC_FAN_OFF : AC_FAN_CODES.low;
+    }
     const acTarget =
       input.ac.targetTemp === undefined ? tempFromCode(values.ac_target_temp) : input.ac.targetTemp;
     values.ac_target_temp = acCarriesSetpoint(values.ac_mode)
@@ -301,28 +412,35 @@ function writeForm(spec: CommandSpec, values: WriteValues): UploadBuffer {
 
 /**
  * The buffers to upload for a command, in the order the real box sends them.
- * `full` reproduces the box; `minimal` is inetbox.py's single settings buffer,
- * kept as an experiment to learn what the extra buffers are for.
+ * `full` reproduces the box; `minimal` is inetbox.py's single buffer, kept as
+ * an experiment to learn what the extra buffers are for.
  */
 export function planUploads(
   command: ValidatedCommand,
   sequence: 'full' | 'minimal' = 'full',
 ): UploadBuffer[] {
   const v = command.values;
-  // Every AC command in the captures went up as the same 0x34 twice, 2.2 s
-  // apart - the same doubling as the settings buffer in a heating command.
-  if (!command.touches.heating) {
-    return sequence === 'minimal'
-      ? [writeForm(COMMAND_AC, v)]
-      : [writeForm(COMMAND_AC, v), writeForm(COMMAND_AC, v)];
+  if (command.touches.heating) {
+    if (sequence === 'minimal') return [writeForm(COMMAND_STATUS, v)];
+    return [
+      writeForm(COMMAND_ENERGY, v),
+      writeForm(COMMAND_STATUS, v),
+      writeForm(COMMAND_STATUS, v),
+      writeForm(COMMAND_AC, v),
+    ];
   }
-  if (sequence === 'minimal') return [writeForm(COMMAND_STATUS, v)];
-  return [
-    writeForm(COMMAND_ENERGY, v),
-    writeForm(COMMAND_STATUS, v),
-    writeForm(COMMAND_STATUS, v),
-    writeForm(COMMAND_AC, v),
-  ];
+  if (command.touches.energy) {
+    // An energy change from the app went up as the settings buffer and then
+    // the AC buffer, the new mix and power in both.
+    if (sequence === 'minimal') return [writeForm(COMMAND_STATUS, v)];
+    return [writeForm(COMMAND_STATUS, v), writeForm(COMMAND_AC, v)];
+  }
+  // Every AC command in the first session's captures went up as the same
+  // 0x34 twice, 2.2 s apart - the same doubling as the settings buffer in a
+  // heating command. The box of a later session sent it once; both worked.
+  return sequence === 'minimal'
+    ? [writeForm(COMMAND_AC, v)]
+    : [writeForm(COMMAND_AC, v), writeForm(COMMAND_AC, v)];
 }
 
 /** The 38-byte status buffer for one planned upload, once a counter is known. */

@@ -51,7 +51,7 @@ so the node can warn when answers might be late. On a Raspberry Pi 4 that delay 
 of about 1.5 ms.
 
 Listening first was also how the protocol was learned. Everything this node says on the bus was
-first observed from a real iNet box - 25 captures, byte for byte - and the responder is held to
+first observed from a real iNet box - 49 captures, byte for byte - and the responder is held to
 them by a test that replays every capture with our code standing in for the box. Before the real
 box was ever unplugged, the same comparison ran live for an hour: **0 mismatches**.
 
@@ -62,7 +62,8 @@ cannot.
 
 ## Hardware
 
-Tested against a Truma Combi 4 with a CP Plus panel. **The CP Plus must be "inet ready".**
+Tested against a Truma Combi 6 E with a CP Plus panel and an Aventa Comfort air conditioner.
+**The CP Plus must be "inet ready".**
 
 You need a LIN-to-UART transceiver module between the bus and the host's UART. On the common
 breakout:
@@ -241,8 +242,9 @@ refused on the input with a reason, and never reaches the bus.
 1. **State** — `msg.topic = "truma/state"`, with five parts:
    - `control`: the heater as something to control, flat and in the vocabulary of the input -
      `heating` {on, mode, target, current, active}, `water` {mode, target, current, active}, `ac`
-     {on, mode, fan, target, current, active}, `fault` {code, active}, `bus` {live, settingsKnown,
-     acKnown, txEnabled, inetboxPresent, mode, persistedAgeMs} and `pending`, the command in
+     {on, mode, fan, target, current, active}, `energy` {source, power}, `fault` {code, active},
+     `bus` {live, settingsKnown, acKnown, txEnabled, inetboxPresent, mode, persistedAgeMs} and
+     `pending`, the command in
      flight. `active` means heating right now: for the room it is the one panel status that only
      ever shows for room heating (`operating_status` says 7 for water-only and fan-only too), for
      the boiler it is its status reading "heating" rather than "done". `fault.active` holds while
@@ -311,28 +313,36 @@ way for the two to coexist.
 { "heating": { "on": true, "mode": "eco", "target": 19 } }
 { "water": { "mode": "hot" } }
 { "ac": { "on": true, "mode": "cool", "fan": "low", "target": 22 } }
+{ "energy": { "source": "mix", "power": 1800 } }
 { "heating": { "on": false }, "water": { "mode": "off" } }
 ```
 
-Three sections, any of them, each with only what should change:
+Four sections, any of them, each with only what should change:
 
 | Section   | Fields                                                                                                               |
 | --------- | -------------------------------------------------------------------------------------------------------------------- |
 | `heating` | `on` true/false; `mode` `off`, `eco`, `high`, `boost` (the fan level); `target` 5–30 °C, or `null` for off           |
 | `water`   | `mode` `off`, `eco` (40 °C), `hot` (60 °C), `boost`                                                                  |
 | `ac`      | `on` true/false; `mode` `off`, `vent`, `cool`, `hot`, `auto`; `fan` `low`, `mid`, `high`, `night`; `target` 16–30 °C |
+| `energy`  | `source` `gas`, `electricity`, `mix`; `power` 900 or 1800 W, for the electric sources only                           |
 
 `on: true` without a mode keeps the mode the appliance is already running in, and switches it on
 in `eco` (heating) or `auto` (AC) when it was off. `on: false` is the mode `off`. A `target` alone
 switches the heating on at that temperature; a mode without a target uses the default from the
-editor. Energy source and electric power are not written in this version; they pass through
-unchanged.
+editor.
+
+`energy` follows the Truma app's own coupling: gas always carries 0 W, an electric source keeps
+the power already running or takes 900 W when none was, and a `power` on its own needs an electric
+source to apply to. `ac.fan` cannot be set in `auto`, where the unit picks its own speed and the
+app greys the selector out; asking anyway is refused rather than silently dropped.
 
 **Heating and air conditioning are kept mutually exclusive.** Switching one on switches the other
-off in the same command, every AC mode included; asking for both at once is refused. Hot water is
-independent of either. The bus itself allows all three together - the panel has been seen holding
-room heat, hot water and AC auto at once - so this is a policy, and a checkbox in the editor turns
-it off.
+off in the same command, every AC mode included; asking for both at once is refused. Hot water and
+the energy selection are independent of either. This is the Truma app's rule, which the hardware
+mostly shares: switching the AC to cool from the panel makes the CP Plus drop the room heating by
+itself, and switching the heating on from the app makes the box upload an AC-off buffer first.
+Only for `vent` and `auto` is the policy stricter than the panel, which has been seen holding room
+heat and AC auto together - so a checkbox in the editor turns it off.
 
 The request is validated and refused with an error if anything is wrong. Nothing reaches the bus
 until it has been merged into the settings the CP Plus itself last pushed in this session - a
@@ -393,7 +403,7 @@ header to echo, the live shadow comparison, and the worker's event-loop delay.
 
 ### Measured on the real bus
 
-Raspberry Pi 4, PL011 UART, Node 22, Combi 4 with CP Plus, 2026-10-19. The captures are in
+Raspberry Pi 4, PL011 UART, Node 22, Combi 6 E with CP Plus, 2026-10-19. The captures are in
 `test/fixtures/real-emulated-*.lin` and a test holds the decoder to them.
 
 | Step                                       | Result                                                                                          |
@@ -549,9 +559,12 @@ does not fit one frame, so a download takes seven consecutive `0x3C` slots and a
 consecutive `0x3D` slots, with the `0x3D` after a download carrying the acknowledgement. A slot
 nobody answers is simply a header followed by the next break 52 ms later.
 
-**The master rests.** At rest it runs that cycle for about five to seven seconds, then goes
-silent for ten to twelve, a period of roughly seventeen seconds; while the heater is working, or
-just after a command, it runs continuously. During a pause nothing moves on the bus at all, and
+**The master rests, and the heater is what stops it.** At rest it runs that cycle for about five
+to seven seconds, then goes silent for ten to twelve, a period of roughly seventeen seconds.
+While the heater is working it runs continuously: two ten-minute recordings of the same bus
+twenty minutes apart, identical but for the burner, settle it — with the heating off there were
+twenty pauses over eight seconds each and a longest of 11.8 s, and with it running on gas the
+longest gap in 5,750 frames was 159 ms. During a pause nothing moves on the bus at all, and
 whatever sequence was in progress resumes at exactly the point it stopped. That is the
 fourteen-second gap sometimes seen between two upload requests: the same 37 headers lie between
 them as when they are 2.1 s apart, plus one 12.6 s pause. The real iNet box's captures show the
@@ -592,8 +605,32 @@ disappears is polled for at the normal cadence indefinitely and taken straight b
 address when it answers again. It is also indifferent to the command counter restarting: every
 emulation run on 2026-10-19 began at 1 and every upload was acknowledged.
 
-What is not known: what makes the master pause and resume, and whether it enforces the
-specification's response budget - nothing here has ever been late enough to find out.
+What is not known: whether the master enforces the specification's response budget - nothing here
+has ever been late enough to find out.
+
+### The master has two schedules, and one of them is a hazard
+
+Every capture up to 2026-11 showed the answer slot immediately after its request. The two
+ten-minute idle recordings of 2026-11-02 show something else: the master **pipelines** the
+transport slots, so the `0x3D` after a request carries the _previous_ request's answer and each
+slave replies one slot later. Two further captures caught it switching from the pipelined schedule
+to the tight one part-way through, once each and never back.
+
+What triggers the switch is not known. The two captures that exchange no status buffer at all
+pipeline from end to end, and every capture carrying a push or an upload runs the tight schedule,
+which looks like the explanation until the two transitions are timed: one falls sixteen seconds
+before its capture's first buffer and the other nine seconds after it.
+
+**This matters for active mode.** The responder answers the next `0x3D` after a request it
+recognises, which is right on the tight schedule and wrong on the pipelined one, where it would
+transmit in another slave's slot. The collision guard does not catch it: the guard watches for
+another device answering _as the iNet box_, and NAD `0x01` and `0x02` are not that. Every write
+this code has made happened to meet the tight schedule - a command cannot be sent until a settings
+push has seeded it, and pushes only happen on the tight one - but with the trigger unknown, that
+is a coincidence rather than a guarantee. The presence duties, which answer identifier polls and
+heartbeats continuously, have no such protection at all. Treat a long-idle bus as unsafe to
+transmit on until the responder learns to wait for its slot; `test/real-capture-app.test.ts`
+measures the two schedules and is what would notice.
 
 ### Things worth knowing, found while building this
 
@@ -743,24 +780,41 @@ specification's response budget - nothing here has ever been late enough to find
 
   Mode runs sequentially in the panel's menu order: `0x00` off, `0x04` vent, `0x05` cool,
   `0x06` hot, `0x07` auto. Fan speed is `0x70` off, `0x71` low, `0x72` mid, `0x73` high,
-  `0x74` **night** — four speeds, not three. Vent and cool are directly attested by SMS; hot and
-  auto are inferred from the sequence and a menu walk, so they are a shade less certain.
+  `0x74` **night** — four speeds, not three. **All four modes are attested by a command that
+  named them**: vent and cool by SMS, hot and auto each set on its own from the Truma app, which
+  produced `0x06` and `0x07` in the buffers the box uploaded. They no longer rest on the order of
+  a menu.
 
   This came from eight SMS commands driving the unit through vent at three speeds and cool at
   22 °C at four, which varies mode and fan independently; a single observation of "cooling"
-  would have left the two bytes confounded. What bytes 0-1 of `0x17` measure is not settled —
-  the value drifts and sits a degree or two below the cabin temperature, so probably the unit's
-  own sensor.
+  would have left the two bytes confounded. **Bytes 0-1 of `0x17` are the unit's own sensor**: the
+  same value appears at offset `0x08` of the read form the CP Plus pushes under cid `0x35`, beside
+  the Combi's own room reading, and over an hour of the air conditioner heating it climbed from 6
+  to 13 °C while the Combi's reading moved by less than a degree.
 
-- **The iNet box uploads three different buffers, and all three are now decoded.** A heating or
-  water change produces `0x36`, `0x32`, `0x32` again, then `0x34`; an air-conditioning change
-  produces only `0x34`.
+  **The auto fan cannot be asked for.** `0x77` is what the box writes for the fan whenever the
+  mode is auto — in every auto command from the app, whose fan selector is greyed out in that
+  mode — while frame `0x17` goes on reporting the speed the unit actually picked. So it is a
+  request for the unit to choose, not a speed. The planner writes it for auto and refuses a chosen
+  speed there; the push and the frame therefore disagree about the fan in auto, by design and
+  nowhere else.
+
+- **The iNet box uploads three different buffers, and all three are now decoded.**
 
   | cid    | Carries                                                                              |
   | ------ | ------------------------------------------------------------------------------------ |
   | `0x32` | the settings: room and water setpoints, fan level, energy mix, electric power        |
   | `0x34` | air conditioning, plus the energy mix, electric power and water setpoint             |
   | `0x36` | the energy selection: mix and electric power, both mirrored, plus the water setpoint |
+
+  **The sequence is the box's choice, not the CP Plus's demand.** In the 2026-10 session a heating
+  or water change produced `0x36`, `0x32`, `0x32` again, then `0x34`, and an air-conditioning
+  change the `0x34` buffer twice. In 2026-11 the same box, driven the same way, sent no `0x36` at
+  all — for an energy change, `0x32` then `0x34`; for an AC change, one `0x34`; for a change of
+  energy _source_ rather than power, two rounds of that pair, the source moving in the first and
+  the power in the second, with the command counter jumping seven between them. The CP Plus
+  acknowledged every variant. This code keeps the four-buffer heating sequence it has proven on
+  the real bus, and uses the box's shorter sequences for the rest.
 
 - **`el_power_level` really is mirrored**, at `0x04` and `0x08`. Every capture before shore power
   ran on gas at 0 W, where a mirror that is always zero is indistinguishable from no mirror at
@@ -783,10 +837,25 @@ specification's response budget - nothing here has ever been late enough to find
   `0x40`/`0x41` for energy. Times are stored as `(minutes, hours)` byte pairs, and switching the
   timer off clears its active flag while leaving the schedule in place.
 
-- **The write form is not always a prefix of the read form.** It is for the settings buffer, but
-  the timer's read buffer carries seven extra bytes between the settings and the schedule, so
-  applying the read layout to the 18-byte write form would silently produce wrong times. The
-  spec carries a `writeFormDiffers` flag for exactly this.
+- **The write form is not always a prefix of the read form, and both forms of all six commands are
+  now known.** It is a prefix for the settings buffer and the clock. For the other four it is a
+  layout of its own: the timer's read buffer carries seven extra bytes between the settings and
+  the schedule, so applying the read layout to the 18-byte write form would silently produce wrong
+  times; the air conditioning and energy read forms are six bytes longer than their write forms
+  and put the measured temperatures where the write form has the electric power. Each spec
+  therefore carries a `writeFields` layout beside its `fields`, and the decoder picks by direction.
+
+  The four write forms were read off the box's own uploads - the timers from schedules set in the
+  app one field at a time, so that only the field changed moved - and the read forms were pinned
+  against the settings buffer or the frame `0x17` pushed in the same second, across seventy
+  buffers with the heater on gas and on shore power and the air conditioner off, venting, cooling,
+  heating and in auto.
+
+- **The clock is the panel's, and the box never writes it.** Command id `0x14` has not appeared in
+  a single capture, and `clock_source` has read "manual" in every one. Closing and reopening the
+  Truma app, which does sync the box's own clock over Bluetooth, produced no upload, no raised
+  flag and no `0x14` across two minutes of recording — so a consumer can read the time off the bus
+  but nothing on the bus can set it.
 
 - **The clock is 24-hour on the wire regardless of how the panel displays it.** Confirmed twice
   over: setting 19:43 reads `0x13` rather than `0x07` with a flag, and switching the panel to
@@ -804,7 +873,10 @@ specification's response budget - nothing here has ever been late enough to find
   active flag, then start and stop as `(minutes, hours)` - but each needs its own layout.
   Switching a timer off clears its flag and leaves the schedule in place.
 
-- **All ten fan-only ventilation levels are confirmed**, by stepping the Combi through them.
+- **All ten fan-only ventilation levels are confirmed**, by stepping the Combi through them from
+  the panel - which is the only place they can be set. The Truma app offers no fan control at all
+  until the heating is on, and then only the heating fan level, so there is no writable field for
+  ventilation to be found and the state reports it read-only.
 
 - **The water setpoints are confirmed, 200 °C included.** The panel offers water as eco / hot /
   boost rather than as a temperature, and those map to 40, 60 and 200 °C. 200 is obviously not a
@@ -818,12 +890,13 @@ specification's response budget - nothing here has ever been late enough to find
   — a palindrome whose centre is boost whatever order anyone remembers. Two independent
   observations, neither resting on recollection.
 
-  Two quirks. The field is a fan level, and SMS control offers only eco and high, so boost is
-  panel-only. And the panel refused to offer boost at a 17 °C setpoint until the target was
-  raised to 23 °C — so the mode may not be independent of the target, which anything writing
-  these fields should establish rather than assume.
+  Two quirks. The field is a fan level, and both SMS and the Truma app offer only eco and high, so
+  boost is panel-only. And the panel refused to offer boost at a 17 °C setpoint until the target
+  was raised to 23 °C — so the mode may not be independent of the target, which anything writing
+  these fields should establish rather than assume. High at 17 °C, sent from the app, was accepted
+  and pushed straight back, so whatever the threshold guards, it is boost alone.
 
-- **`operating_status` does not match the documented table.** A real Combi 4 reported `0x02`
+- **`operating_status` does not match the documented table.** A real Combi 6 E reported `0x02`
   while idle and `0x06` then `0x07` as the burner lit. inetbox.py lists `0`, `1`, `4` and `5`.
   Rather than guess, unrecognised codes decode as `unknown (0x06)` and keep the raw value.
 
@@ -839,10 +912,10 @@ reproduce. Captured in full:
 3. The box replies on `0x3D` with RSID **`0xFA`**: a first frame `03 10 29 FA 00 1F 00 1E` then
    consecutive frames `0x21`-`0x26`, exactly the segmentation inetbox.py produces.
 
-The surprise is that **one command produces four buffers**, in a fixed order: an undocumented
-`0x36`, the settings buffer `0x32`, that same `0x32` a second time, and an undocumented `0x34`.
-Both unknown ids are twelve bytes, checksum correctly, and carry the water setpoint, so they
-look boiler-related; their layouts are not worked out.
+The surprise is that **one command can produce four buffers**: an undocumented `0x36`, the
+settings buffer `0x32`, that same `0x32` a second time, and an undocumented `0x34`. Both of those
+ids are twelve bytes, checksum correctly, and carry the water setpoint; their layouts are worked
+out above, and the number and order of buffers varies by what changed and by the session.
 
 The **command counter** matters for writing. The CP Plus's settings pushes all carry counter
 `0`, but the box's uploads carry an increasing one with irregular steps - `1, 2, 5, 7` for one
@@ -857,16 +930,24 @@ it increments by one.
 
 Honest list, because the undecoded bytes are passed through rather than hidden:
 
-- what bytes 0-1 of frame `0x17` measure, and the trailing bytes of `0x17`, `0x08` and `0x34`;
-- why the settings buffer is sent twice;
-- the layout of the energy timer buffer `0x40`/`0x41` beyond its schedule;
+- **what makes the master pipeline its transport slots**, which is the one open question with a
+  safety consequence - see [the master's two schedules](#the-master-has-two-schedules-and-one-of-them-is-a-hazard);
+- the trailing bytes of `0x17` and `0x08`;
+- why the settings buffer is sent twice, and why the number of uploaded buffers varies between
+  sessions for the same change;
+- the layout of the energy timer buffer `0x40`/`0x41` beyond its schedule - the Truma app offers
+  heating and air-conditioning timers only, so it cannot be driven from there;
 - whether `operating_status` `0x06` really means "starting": it also persisted throughout a
   fault, which fits repeated ignition attempts but is a shorter observation than the rest;
-- the seven bytes the timer's read form inserts before its schedule;
-- why the command counter advances in irregular steps;
+- the seven bytes the timer's read form inserts before its schedule, and the five the
+  air-conditioning timer's inserts - zero in every capture;
+- the two bytes the energy read form `0x37` inserts at `0x06`, zero in every push but one, which
+  carried 22.0 °C while an air-conditioning timer was being set;
+- why the command counter advances in irregular steps - reproducibly, +7 between the two upload
+  rounds of an energy-source change;
 - bytes 6 and 7 of frame `0x20`; 3, 4, 6 and 7 of `0x21`; 4 to 7 of `0x22`;
-- `unknown_03` and `unknown_13` in the status command;
-- most of the timer command, which has eighteen bytes nobody has identified;
+- `unknown_03` and `unknown_13` in the status command, the first of which lies inside the
+  writable prefix, so it is written back blind;
 - five bytes of the clock command;
 - service `0xB8`, and whatever node `0x01` is.
 
@@ -874,11 +955,18 @@ Several enumerations are also incomplete. An unrecognised code decodes as
 `{ code: 0x7a, label: "unknown (0x7a)", known: false }` rather than being dropped, so a capture
 will tell you when something new turns up.
 
+Three things turn out not to be reachable from the iNet box at all, which is worth knowing before
+looking for them. The **clock** is set on the panel: the box has never written cid `0x14` in any
+capture, and reconnecting the app over Bluetooth - which does sync the box's own clock - puts
+nothing on the bus. **Fan-only ventilation** is panel-only; the app offers no fan control until
+the heating is on, and then only the heating fan level. And **boost** is panel-only too: the app,
+like SMS, offers eco and high alone.
+
 ## Supported traffic
 
 `test/fixtures/*.lin` holds the captures this package is tested against.
 
-The `real-*.lin` ones were recorded from an actual Combi 4 with a genuine iNet box on the bus:
+The `real-*.lin` ones were recorded from an actual Combi 6 E with a genuine iNet box on the bus:
 an idle baseline, the room setpoint moving from off to 21 °C to 23 °C as the burner lit, the
 heating modes being cycled, the water setpoint moving between 40 °C and 60 °C, and the air
 conditioning being set to cool at 23 °C. The `real-sms-upload-*.lin` ones capture the control
@@ -888,7 +976,26 @@ three of their levels, and `real-ac-vent-speeds.lin` / `real-ac-cool-speeds.lin`
 conditioning through vent and cool at every fan speed, and `real-electric-mix.lin` runs the
 heater on shore power through gas, electricity and mix at both power levels.
 `real-timer-modes.lin`, `real-timer-and-clock.lin` and `real-clockmode-ac-timer-vent.lin` cover
-the timers, the wall clock and the ventilation levels.
+the timers, the wall clock and the ventilation levels. `real-error-632.lin` and
+`real-error-clears-and-silent-query.lin` are a genuine fault and its clearing, with the two SMS
+status queries that produce no bus traffic at all; `real-prset-registration.lin` is the panel's
+PR SET pairing every slave, the one exchange that disappears once the box is unplugged; and
+`real-ac-modes.lin` steps the air conditioner through vent, auto and hot from the panel.
+
+A second campaign on 2026-11-02 and 03 put the real box back and drove it from the Truma app over
+Bluetooth, one setting at a time. `real-energy-*.lin` are five captures walking the energy
+selection gas → electricity 900 → 1800 → mix 1800 → mix 900 → gas, which is what made the energy
+fields writable. `real-timer-heating-set.lin` and its `-stop-only`, `-temp-only` and `-off`
+companions change one timer field at a time, and `real-timer-ac-set.lin` / `-off` do the same for
+the air-conditioning timer: together they settle both write forms. `real-ac-hot-from-app.lin` and
+`real-ac-auto-from-app.lin` attest the last two AC modes by name, and
+`real-ac-cool-long-idle.lin` holds the unit cooling for three minutes to vary the `0x35` read
+form. `real-idle-box-heater-off.lin` and `real-idle-box-heater-on.lin` are ten minutes each of an
+untouched bus with the burner off and on - the pair that settles what stops the master resting,
+and the two captures in which it pipelines its slots from end to end.
+`real-app-heating-over-ac.lin` and `real-panel-ac-over-heating.lin` show the app and the panel each
+refusing to run the furnace and the compressor together, and `real-app-reconnect-silent.lin` is
+the app reconnecting and writing nothing.
 `real-reconnect-no-reregistration.lin` is the iNet box being unplugged from a live bus for 50
 seconds and plugged back in, which is what settles whether a restart needs registering again.
 `real-master-reboot.lin` is the whole system powered down and restarted, which is the master's

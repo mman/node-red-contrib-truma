@@ -113,8 +113,9 @@
         style="display: inline-block; width: auto; vertical-align: top; margin-left: 8px"
       />
       <div style="color: #888; margin-top: 4px">
-        Switching one on switches the other off in the same command. The bus itself allows both; hot
-        water is independent either way.
+        Switching one on switches the other off in the same command - which is what the Truma app
+        and, for cool and hot, the panel do by themselves. Hot water and the energy selection are
+        independent either way.
       </div>
     </div>
   </div>
@@ -221,20 +222,22 @@
       <pre>
 { "heating": { "on": true, "mode": "eco", "target": 19 } }
 { "water": { "mode": "hot" } }
-{ "ac": { "on": true, "mode": "cool", "fan": "low", "target": 22 } }</pre>
-      Any of the three sections, each with only what should change. <code>heating.mode</code> is
-      off, eco, high or boost (the fan level) and <code>heating.target</code> 5–30 °C or null;
+{ "ac": { "on": true, "mode": "cool", "fan": "low", "target": 22 } }
+{ "energy": { "source": "mix", "power": 1800 } }</pre>
+      Any of the four sections, each with only what should change. <code>heating.mode</code> is off,
+      eco, high or boost (the fan level) and <code>heating.target</code> 5–30 °C or null;
       <code>water.mode</code> is off, eco (40 °C), hot (60 °C) or boost; <code>ac.mode</code> is
-      off, vent, cool, hot or auto, <code>ac.fan</code> low, mid, high or night and
-      <code>ac.target</code> 16–30 °C. <code>on: true</code> without a mode keeps the mode already
-      running, or switches on in eco (heating) or auto (AC); <code>on: false</code> is the mode off.
-      A target alone switches the heating on at that temperature.
-      <b>Heating and air conditioning switch each other off</b> in the same command, unless the
-      option is unticked; hot water is independent of both. The request is validated and refused
-      with an error if anything is wrong; nothing reaches the bus until it is merged into the
-      settings the CP Plus itself last pushed, so a command sent before any settings have been seen
-      is refused too. <code>{"command":"enable-tx"}</code> re-runs the collision guard after
-      transmission was disabled.
+      off, vent, cool, hot or auto, <code>ac.fan</code> low, mid, high or night (not in auto, where
+      the unit chooses) and <code>ac.target</code> 16–30 °C; <code>energy.source</code> is gas,
+      electricity or mix and <code>energy.power</code> 900 or 1800 W, for the electric sources only.
+      <code>on: true</code> without a mode keeps the mode already running, or switches on in eco
+      (heating) or auto (AC); <code>on: false</code> is the mode off. A target alone switches the
+      heating on at that temperature. <b>Heating and air conditioning switch each other off</b> in
+      the same command, unless the option is unticked; hot water is independent of both. The request
+      is validated and refused with an error if anything is wrong; nothing reaches the bus until it
+      is merged into the settings the CP Plus itself last pushed, so a command sent before any
+      settings have been seen is refused too. <code>{"command":"enable-tx"}</code> re-runs the
+      collision guard after transmission was disabled.
     </dd>
   </dl>
 
@@ -250,13 +253,14 @@
           <code>control</code> is the heater as something to control, flat and in the vocabulary of
           the input: <code>heating</code> {on, mode, target, current, active},
           <code>water</code> {mode, target, current, active}, <code>ac</code> {on, mode, fan,
-          target, current, active}, <code>fault</code> {code, active}, <code>bus</code> {live,
-          settingsKnown, txEnabled, …} and <code>pending</code>, the command in flight while the CP
-          Plus takes its half-minute to confirm it. <code>active</code> means heating right now,
-          from the one panel status that only ever shows for room heating. Beneath it, the state as
-          the bus carries it: <code>settings</code> (authoritative, from the status buffers),
-          <code>ac</code>, <code>display</code> (what the panel shows), <code>unknown</code> and
-          <code>meta</code>, which also carries <code>mode</code>, <code>txEnabled</code> and
+          target, current, active}, <code>energy</code> {source, power}, <code>fault</code> {code,
+          active}, <code>bus</code> {live, settingsKnown, txEnabled, …} and <code>pending</code>,
+          the command in flight while the CP Plus takes its half-minute to confirm it.
+          <code>active</code> means heating right now, from the one panel status that only ever
+          shows for room heating. Beneath it, the state as the bus carries it:
+          <code>settings</code> (authoritative, from the status buffers), <code>ac</code>,
+          <code>display</code> (what the panel shows), <code>unknown</code> and <code>meta</code>,
+          which also carries <code>mode</code>, <code>txEnabled</code> and
           <code>persistedAgeMs</code> - non-null while the values shown are the last known from
           before a restart and no live data has arrived yet. Values are <code>null</code> until the
           bus has said what they are, so "off" and "not yet known" stay distinguishable.

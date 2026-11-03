@@ -797,11 +797,13 @@ describe('real capture: the timer and the clock', () => {
     expect(result.state.settings.timerTargetTempRoom).toBe(19);
   });
 
-  it('does not apply the read layout to the shorter write form', () => {
-    // The write form 0x3C is 18 bytes and places the schedule elsewhere, so
-    // decoding it with this layout would silently produce wrong times.
-    expect(COMMAND_TIMER.writeFormDiffers).toBe(true);
-    expect(commandMatchFor(COMMAND_TIMER.cidWrite)).toBeUndefined();
+  it('gives the shorter write form a layout of its own', () => {
+    // The write form 0x3C is 18 bytes and places the schedule at 0x0C, so
+    // reading it with the 24-byte layout would silently produce wrong times.
+    expect(COMMAND_TIMER.writeFields).toBeDefined();
+    expect(commandMatchFor(COMMAND_TIMER.cidWrite)).toMatchObject({ form: 'write' });
+    const start = COMMAND_TIMER.writeFields!.find((f) => f.name === 'timer_start_minutes');
+    expect(start?.offset).toBe(0x0d);
   });
 
   it('decodes cleanly', () => {
@@ -879,8 +881,9 @@ describe('real capture: clock mode, AC timer and vent levels', () => {
   it('pads differently from the heating timer, which is why each needs its own layout', () => {
     expect(COMMAND_AC_TIMER.readLen).toBe(22);
     expect(COMMAND_TIMER.readLen).toBe(24);
-    expect(COMMAND_AC_TIMER.writeFormDiffers).toBe(true);
-    expect(commandMatchFor(COMMAND_AC_TIMER.cidWrite)).toBeUndefined();
+    // Both write forms are 18 bytes with the schedule at the same place.
+    expect(COMMAND_AC_TIMER.writeLen).toBe(COMMAND_TIMER.writeLen);
+    expect(commandMatchFor(COMMAND_AC_TIMER.cidWrite)).toMatchObject({ form: 'write' });
   });
 
   it('observes all ten fan-only ventilation levels', () => {
@@ -923,7 +926,6 @@ describe('real capture: every declared layout matches reality', () => {
 
   it('declares the right readLen for every command id it claims to decode', () => {
     for (const spec of ALL_COMMANDS) {
-      if (spec.writeFormOnly) continue;
       const seen = observed.get(spec.cid);
       if (!seen) continue; // not exercised by any capture yet
       expect([...seen], `${spec.name} (cid 0x${spec.cid.toString(16)})`).toEqual([spec.readLen]);
@@ -959,14 +961,18 @@ describe('real capture: every declared layout matches reality', () => {
     }
   });
 
-  it('leaves a command id undecoded rather than decoding it wrongly', () => {
-    // 0x35 and 0x37 are real and appear in captures, but their read layouts
-    // are not worked out, so they must report no spec at all.
-    for (const cid of [0x35, 0x37]) {
-      expect(observed.has(cid), `cid 0x${cid.toString(16)} should appear in the fixtures`).toBe(
+  it('has seen both forms of every command but the clock write', () => {
+    // The read forms are the CP Plus's pushes, the write forms the box's
+    // uploads; the one never captured is 0x14, which the box does not send.
+    for (const spec of ALL_COMMANDS) {
+      expect(observed.has(spec.cid), `${spec.name} read form 0x${spec.cid.toString(16)}`).toBe(
         true,
       );
-      expect(commandMatchFor(cid), `cid 0x${cid.toString(16)}`).toBeUndefined();
+      if (spec.cidWrite === 0x14) {
+        expect(observed.has(spec.cidWrite)).toBe(false);
+      } else {
+        expect(observed.has(spec.cidWrite), `${spec.name} write form`).toBe(true);
+      }
     }
   });
 });
@@ -1810,8 +1816,30 @@ describe('real captures: framing is chunk-independent on every fixture', () => {
   const names = readdirSync(join(__dirname, 'fixtures'))
     .filter((f) => f.startsWith('real-') && f.endsWith('.lin'))
     .sort();
-  const shape = (events: unknown[]) =>
-    JSON.stringify(events, (key, value) =>
+  /**
+   * Adjacent runs of discarded bytes are merged first. The framer emits what
+   * it has when a chunk ends rather than holding unsynced bytes back, so a run
+   * of noise arriving in one chunk is reported as one discarded event and the
+   * same bytes arriving singly as several. That is a property of when it
+   * reports, not of what it framed: the bytes, their order and the total are
+   * identical either way, and the accounting below asserts the total. Four of
+   * the 2026-11 captures begin mid-frame and two contain a header whose break
+   * was lost, which is what brought it to light.
+   */
+  const merged = (events: readonly { kind: string; bytes?: Uint8Array }[]) => {
+    const out: { kind: string; bytes?: Uint8Array }[] = [];
+    for (const e of events) {
+      const prev = out[out.length - 1];
+      if (e.kind === 'discarded' && prev?.kind === 'discarded') {
+        out[out.length - 1] = { ...prev, bytes: Uint8Array.from([...prev.bytes!, ...e.bytes!]) };
+        continue;
+      }
+      out.push(e);
+    }
+    return out;
+  };
+  const shape = (events: readonly { kind: string; bytes?: Uint8Array }[]) =>
+    JSON.stringify(merged(events), (key, value) =>
       key === 'tMs' || key === 'headerTMs' || key === 'dataStartTMs'
         ? undefined
         : value instanceof Uint8Array

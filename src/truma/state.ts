@@ -28,7 +28,16 @@ import {
 } from './conversions.js';
 import type { TrumaEvent } from './decoder.js';
 import type { DisplayFields } from './display.js';
-import { COMMAND_STATUS, COMMAND_TIME, COMMAND_TIMER, decodeFields } from './fields.js';
+import { AC_FAN_SPEED, AC_MODE } from './ac.js';
+import {
+  COMMAND_AC,
+  COMMAND_AC_TIMER,
+  COMMAND_ENERGY,
+  COMMAND_STATUS,
+  COMMAND_TIME,
+  COMMAND_TIMER,
+  decodeFields,
+} from './fields.js';
 
 export interface TrumaSettings {
   targetTempRoom: number | null;
@@ -47,11 +56,19 @@ export interface TrumaSettings {
   clockMode: Enumerated | null;
   clockSource: Enumerated | null;
   timerActive: number | null;
+  timerHeatingMode: Enumerated | null;
   timerTargetTempRoom: number | null;
   timerTargetTempWater: number | null;
   /** "HH:MM", or null when the timer has no start set. */
   timerStart: string | null;
   timerStop: string | null;
+  /** The air-conditioning timer, same shape as the heating one. */
+  acTimerActive: number | null;
+  acTimerMode: Enumerated | null;
+  acTimerFanSpeed: Enumerated | null;
+  acTimerTargetTemp: number | null;
+  acTimerStart: string | null;
+  acTimerStop: string | null;
 }
 
 export interface TrumaDisplay {
@@ -152,10 +169,17 @@ export function emptyState(): TrumaState {
       clockMode: null,
       clockSource: null,
       timerActive: null,
+      timerHeatingMode: null,
       timerTargetTempRoom: null,
       timerTargetTempWater: null,
       timerStart: null,
       timerStop: null,
+      acTimerActive: null,
+      acTimerMode: null,
+      acTimerFanSpeed: null,
+      acTimerTargetTemp: null,
+      acTimerStart: null,
+      acTimerStop: null,
     },
     display: {
       targetTempRoom: null,
@@ -225,8 +249,46 @@ const TIME_MAPPINGS: Readonly<Record<string, Mapping>> = {
 
 const TIMER_MAPPINGS: Readonly<Record<string, Mapping>> = {
   timer_active: { key: 'timerActive', map: asNumber },
+  timer_heating_mode: { key: 'timerHeatingMode', map: asEnum(HEATING_MODE) },
   timer_target_temp_room: { key: 'timerTargetTempRoom', map: asTemp },
   timer_target_temp_water: { key: 'timerTargetTempWater', map: asTemp },
+};
+
+const AC_TIMER_MAPPINGS: Readonly<Record<string, Mapping>> = {
+  ac_timer_active: { key: 'acTimerActive', map: asNumber },
+  ac_timer_mode: { key: 'acTimerMode', map: asEnum(AC_MODE) },
+  ac_timer_fan_speed: { key: 'acTimerFanSpeed', map: asEnum(AC_FAN_SPEED) },
+  ac_timer_target_temp: { key: 'acTimerTargetTemp', map: asTemp },
+};
+
+/**
+ * The air-conditioning and energy read forms repeat values the settings
+ * buffer carries, measured in the same second; taking them keeps the
+ * temperatures fresher between settings pushes. The AC values themselves
+ * come from frame 0x17, which is broadcast every cycle.
+ */
+const AC_READ_MAPPINGS: Readonly<Record<string, Mapping>> = {
+  energy_mix: STATUS_MAPPINGS.energy_mix!,
+  el_power_level: STATUS_MAPPINGS.el_power_level!,
+  current_temp_water: STATUS_MAPPINGS.current_temp_water!,
+};
+
+const ENERGY_MAPPINGS: Readonly<Record<string, Mapping>> = {
+  energy_mix: STATUS_MAPPINGS.energy_mix!,
+  el_power_level: STATUS_MAPPINGS.el_power_level!,
+  target_temp_water: STATUS_MAPPINGS.target_temp_water!,
+  current_temp_room: STATUS_MAPPINGS.current_temp_room!,
+  current_temp_water: STATUS_MAPPINGS.current_temp_water!,
+};
+
+/** Which fields of which command become settings, keyed by the read-form cid. */
+const MAPPINGS_BY_CID: Readonly<Record<number, Readonly<Record<string, Mapping>>>> = {
+  [COMMAND_STATUS.cid]: STATUS_MAPPINGS,
+  [COMMAND_TIME.cid]: TIME_MAPPINGS,
+  [COMMAND_TIMER.cid]: TIMER_MAPPINGS,
+  [COMMAND_AC_TIMER.cid]: AC_TIMER_MAPPINGS,
+  [COMMAND_AC.cid]: AC_READ_MAPPINGS,
+  [COMMAND_ENERGY.cid]: ENERGY_MAPPINGS,
 };
 
 function pad2(n: number): string {
@@ -324,17 +386,16 @@ export function applyEvent(state: TrumaState, event: TrumaEvent): TrumaState {
 
       const settings = { ...state.settings };
       const unknown = { ...state.unknown };
+      // The AC and energy read forms only repeat the settings buffer; the
+      // box's write forms of them are what it asked for, not what is set.
       const mappings =
-        buffer.spec.cid === COMMAND_STATUS.cid
-          ? STATUS_MAPPINGS
-          : buffer.spec.cid === COMMAND_TIME.cid
-            ? TIME_MAPPINGS
-            : buffer.spec.cid === COMMAND_TIMER.cid
-              ? TIMER_MAPPINGS
-              : {};
+        buffer.form === 'write' &&
+        (buffer.spec.cid === COMMAND_AC.cid || buffer.spec.cid === COMMAND_ENERGY.cid)
+          ? {}
+          : (MAPPINGS_BY_CID[buffer.spec.cid] ?? {});
 
       const raw: Record<string, Scalar> = {};
-      for (const field of decodeFields(buffer.spec, buffer.payload)) {
+      for (const field of decodeFields(buffer.spec, buffer.payload, buffer.form)) {
         raw[field.name] = field.value;
         if (field.unknown) {
           if (typeof field.value === 'number') unknown[field.name] = field.value;
@@ -353,11 +414,15 @@ export function applyEvent(state: TrumaState, event: TrumaEvent): TrumaState {
           settings.wallTime = `${pad2(h)}:${pad2(m)}:${pad2(s)}`;
         }
       }
+      const pair = (hh: Scalar | undefined, mm: Scalar | undefined) =>
+        typeof hh === 'number' && typeof mm === 'number' ? `${pad2(hh)}:${pad2(mm)}` : null;
       if (buffer.spec.cid === COMMAND_TIMER.cid) {
-        const pair = (hh: Scalar | undefined, mm: Scalar | undefined) =>
-          typeof hh === 'number' && typeof mm === 'number' ? `${pad2(hh)}:${pad2(mm)}` : null;
         settings.timerStart = pair(raw.timer_start_hours, raw.timer_start_minutes);
         settings.timerStop = pair(raw.timer_stop_hours, raw.timer_stop_minutes);
+      }
+      if (buffer.spec.cid === COMMAND_AC_TIMER.cid) {
+        settings.acTimerStart = pair(raw.ac_timer_start_hours, raw.ac_timer_start_minutes);
+        settings.acTimerStop = pair(raw.ac_timer_stop_hours, raw.ac_timer_stop_minutes);
       }
 
       const isSettings = buffer.spec.cid === COMMAND_STATUS.cid;

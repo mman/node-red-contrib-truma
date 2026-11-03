@@ -111,3 +111,13 @@ describe('policyCurrent', () => {
     expect(policyCurrent({ ...base, ac_mode: 4 })).toEqual({ heatingOn: false, acOn: true });
   });
 });
+
+describe('the energy selection and the policy', () => {
+  it('leaves an energy request alone whatever is running', () => {
+    for (const current of [bothOff, heatingOn, acOn, { heatingOn: true, acOn: true }]) {
+      const r = apply({ energy: { source: 'mix', power: 1800 } }, current);
+      expect(r.input).toEqual({ energy: { source: 'mix', power: 1800 } });
+      expect(r.applied).toEqual([]);
+    }
+  });
+});

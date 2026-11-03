@@ -78,8 +78,9 @@ Emulation (the only command that can transmit)
       --duties <d>          all (default) | 18: answer only the data-pending poll
       --delay-ms <n>        Delay every answer by this much - the latency experiment
       --write <json>        Once armed and seeded, send this command, e.g.
-                            '{"heating":{"on":true,"mode":"eco","target":19}}'
-                            or '{"water":{"mode":"hot"}}' or '{"ac":{"on":false}}'
+                            '{"heating":{"on":true,"mode":"eco","target":19}}',
+                            '{"water":{"mode":"hot"}}', '{"ac":{"on":false}}'
+                            or '{"energy":{"source":"mix","power":1800}}'
       --noop-write          Once seeded, re-send the current settings unchanged
       --capture <file.lin>  Record received and transmitted bytes while emulating
 

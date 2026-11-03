@@ -22,7 +22,7 @@ import { TrumaDecoder, TRUMA_NAD, type TrumaEvent } from '../src/truma/decoder.j
 import { TrumaSlave, type PreparedResponse, type SlaveNotice } from '../src/truma/slave.js';
 import type { TrumaCommandInput } from '../src/truma/command.js';
 import { decodeStatusBuffer, encodeStatusBuffer } from '../src/truma/statusbuffer.js';
-import { fixture, toHex } from './helpers.js';
+import { PIPELINED_CAPTURES, fixture, hex, toHex } from './helpers.js';
 
 interface Observed {
   id: number;
@@ -232,7 +232,9 @@ function verdict(observed: Observed[], modelled: boolean) {
  * (`bus-nobox-idle.lin`), or the poll assertions below fail on it.
  */
 const REAL = readdirSync(join(__dirname, 'fixtures'))
-  .filter((f) => f.startsWith('real-') && f.endsWith('.lin'))
+  .filter(
+    (f) => f.startsWith('real-') && f.endsWith('.lin') && !PIPELINED_CAPTURES.has(f),
+  )
   .sort();
 
 /** Fixtures in which the real box carried out commands, and what those commands were. */
@@ -261,6 +263,16 @@ const COMMANDS: Record<string, Drive> = {
       { ac: { fanSpeed: 'high' } },
     ],
     presetStatus: new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0]),
+  },
+  // The one energy change the app sent as a single round - 0x32 then 0x34 -
+  // which is the sequence an energy command here produces. Seeded from the
+  // last push of the capture before it: eco 19 °C, electricity at 1800 W.
+  // The other energy captures are the box changing source and power as two
+  // rounds with a re-send in front, which the planner does not imitate; they
+  // are held byte for byte in command.test.ts instead.
+  'real-energy-el1800-to-mix1800.lin': {
+    commands: [{ energy: { source: 'mix' } }],
+    presetStatus: hex('68 0b 01 00 08 07 00 00 08 07 02 02 6c 0c 06 0b 07 00 00 00'),
   },
 };
 

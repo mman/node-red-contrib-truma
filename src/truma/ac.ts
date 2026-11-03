@@ -20,9 +20,10 @@
  *         Uploaded by the iNet box over the transport layer, alongside the
  *         heating settings buffer.
  *
- * What bytes 0-1 of 0x17 measure is not settled. The value drifts slowly and
- * sits a degree or two below the cabin temperature the Combi reports, so it is
- * probably the air conditioner's own sensor, but nothing here depends on that.
+ * Bytes 0-1 of 0x17 are the air conditioner's own sensor: the same value is
+ * carried at offset 0x08 of the read form the CP Plus pushes under cid 0x35,
+ * beside the Combi's room reading, and it climbed from 6 to 13 °C over an
+ * hour of the unit heating while the Combi's reading stayed within a degree.
  */
 
 import { LIN_ID } from '../lin/pid.js';
@@ -32,11 +33,11 @@ import { enumerate, tempFromCode, type Enumerated } from './conversions.js';
  * What the air conditioner is doing.
  *
  * The panel offers four modes - vent, cool, hot and auto - and the codes run
- * sequentially from 0x04 in that order. `vent` and `cool` are directly
- * attested: an SMS naming each produced the corresponding byte. `hot` and
- * `auto` are inferred from the sequence and from a capture in which the
- * operator stepped through the menu, so they are a shade less certain than the
- * first two; setting one of them on its own would settle it.
+ * sequentially from 0x04 in that order. `vent` and `cool` were attested first:
+ * an SMS naming each produced the corresponding byte. `hot` and `auto` were
+ * then set on their own from the Truma app, each in its own capture, and the
+ * box uploaded 0x06 and 0x07 for them - so all four rest on a command that
+ * named the mode, not on the order of a menu.
  */
 export const AC_MODE: Readonly<Record<number, string>> = {
   0x00: 'off',
@@ -49,9 +50,12 @@ export const AC_MODE: Readonly<Record<number, string>> = {
 /**
  * Fan speed. The panel and the SMS interface offer low, mid, high and night;
  * 0x70 appears when the unit is switched off. 0x77 is what the real box
- * uploads for the fan in `auto` mode, twice in the panel walk-through, while
- * frame 0x17 kept reporting the speed the unit had actually picked - so it is
- * a request for the unit to choose, not a speed, and this code never writes it.
+ * uploads for the fan in `auto` mode - twice in the panel walk-through and in
+ * every auto command from the app, whose fan selector is greyed out in that
+ * mode - while frame 0x17 keeps reporting the speed the unit actually picked.
+ * So it is a request for the unit to choose, not a speed: the planner writes
+ * it whenever the mode is auto and refuses a chosen speed there, and nothing
+ * can ask for it by name.
  */
 export const AC_FAN_SPEED: Readonly<Record<number, string>> = {
   0x70: 'off',

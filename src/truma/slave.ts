@@ -24,6 +24,7 @@ import { TRUMA_NAD } from './decoder.js';
 import { nextCommandCounter } from './statusbuffer.js';
 import { COMMAND_STATUS } from './fields.js';
 import {
+  acReportMatches,
   describeValues,
   planUploads,
   seedValues,
@@ -731,20 +732,10 @@ export class TrumaSlave {
   /** Whether the settings the CP Plus last pushed already carry what the command sent. */
   private seedMatchesCommand(c: InFlightCommand): boolean {
     if (!this.seed) return false;
-    if (c.command.touches.heating) {
-      const ours = c.uploads.find((u) => u.cid === COMMAND_STATUS.cidWrite)?.payload;
-      return ours !== undefined && sameBytes(this.seed.status.subarray(0, ours.length), ours);
-    }
-    const v = c.command.values;
+    const ours = settingsUploadOf(c);
+    if (ours) return sameBytes(this.seed.status.subarray(0, ours.length), ours);
     const ac = this.seed.ac;
-    if (!ac) return false;
-    const wantTarget =
-      v.ac_target_temp === 0 ? null : Math.round((v.ac_target_temp / 10 - 273) * 10) / 10;
-    return (
-      ac.mode === v.ac_mode &&
-      (v.ac_mode === 0 || ac.fanSpeed === v.ac_fan_speed) &&
-      (wantTarget === null || ac.targetTemp === wantTarget)
-    );
+    return ac !== undefined && acReportMatches(c.command.values, ac);
   }
 
   /**
@@ -757,9 +748,9 @@ export class TrumaSlave {
   private onSettingsPush(payload: Uint8Array, tMs: number): SlaveNotice[] {
     void tMs;
     const c = this.current;
-    if (!c || !c.command.touches.heating) return [];
+    if (!c) return [];
     if (c.phase !== 'awaiting-ack' && c.phase !== 'acked') return [];
-    const ours = c.uploads.find((u) => u.cid === COMMAND_STATUS.cidWrite)?.payload;
+    const ours = settingsUploadOf(c);
     if (!ours) return [];
     if (sameBytes(payload.subarray(0, ours.length), ours)) {
       this.current = undefined;
@@ -773,13 +764,9 @@ export class TrumaSlave {
   private onAcReport(mode: number, fan: number, target: number | null, tMs: number): SlaveNotice[] {
     void tMs;
     const c = this.current;
-    if (!c || c.command.touches.heating) return [];
+    if (!c || settingsUploadOf(c)) return [];
     if (c.phase !== 'awaiting-ack' && c.phase !== 'acked') return [];
-    const v = c.command.values;
-    const wantTarget =
-      v.ac_target_temp === 0 ? null : Math.round((v.ac_target_temp / 10 - 273) * 10) / 10;
-    const targetMatches = wantTarget === null || target === wantTarget;
-    if (mode === v.ac_mode && (v.ac_mode === 0 || fan === v.ac_fan_speed) && targetMatches) {
+    if (acReportMatches(c.command.values, { mode, fanSpeed: fan, targetTemp: target })) {
       this.current = undefined;
       return [
         this.setPhase(c, 'confirmed', 'the air conditioner now reports the values that were sent'),
@@ -793,6 +780,16 @@ export class TrumaSlave {
     c.phase = phase;
     return { kind: 'command', id: c.id, phase, detail, counters: [...c.counters] };
   }
+}
+
+/**
+ * The settings buffer a command uploaded, if it uploaded one. Any command that
+ * did - heating, water or energy - is confirmed by the CP Plus's next settings
+ * push carrying those bytes; one that did not is an AC-only command, confirmed
+ * by frame 0x17 instead.
+ */
+function settingsUploadOf(c: InFlightCommand): Uint8Array | undefined {
+  return c.uploads.find((u) => u.cid === COMMAND_STATUS.cidWrite)?.payload;
 }
 
 function sameBytes(a: Uint8Array, b: Uint8Array): boolean {

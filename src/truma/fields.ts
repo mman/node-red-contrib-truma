@@ -17,6 +17,15 @@
  *     documented example, and makes its writable prefix 12 (0x0C) bytes, which
  *     matches the "ID 0x0C, 0x32" that the README describes for a write.
  *
+ * Every command has two forms: the one the CP Plus pushes (the read form, under
+ * `cid`) and the one uploaded back to it (the write form, under `cid - 1`). For
+ * the heating settings and the clock the write form is simply the first bytes
+ * of the read form; for the other four it is a layout of its own, which is why
+ * a spec can carry `writeFields` beside `fields`. Both forms of every command
+ * are now known from real captures - the four write forms from the iNet box's
+ * own uploads, the read forms from the CP Plus's pushes, and each cross-checked
+ * against the heating settings buffer pushed in the same second.
+ *
  * Fields whose meaning is still unknown are listed rather than skipped. They are
  * the raw material for further reverse engineering, so the decoder passes them
  * through instead of hiding them.
@@ -44,6 +53,8 @@ export interface FieldSpec {
   unknown?: boolean;
 }
 
+export type BufferForm = 'read' | 'write';
+
 export interface CommandSpec {
   /** Command id as it appears in a buffer sent by the CP Plus. */
   cid: number;
@@ -52,26 +63,17 @@ export interface CommandSpec {
   name: string;
   /** Payload length of a buffer read from the CP Plus. */
   readLen: number;
-  /**
-   * Payload length of a buffer written back. The writable fields are exactly
-   * those that start below this offset, which is how inetbox.py arranges them.
-   */
+  /** Payload length of a buffer written back. */
   writeLen: number;
-  /**
-   * Set when the write form of this command is not simply a prefix of the read
-   * form, so the layout below must not be applied to `cidWrite`. The timer is
-   * the one known case: its read buffer carries seven extra bytes between the
-   * settings and the schedule.
-   */
-  writeFormDiffers?: boolean;
-  /**
-   * Set when this layout describes the WRITE form only, and the read form the
-   * CP Plus pushes back has a different one that has not been worked out. The
-   * spec is then not applied to `cid`, so a read buffer reports an unknown
-   * layout rather than being decoded with the wrong offsets.
-   */
-  writeFormOnly?: boolean;
+  /** Layout of the read form: the buffer the CP Plus pushes under `cid`. */
   fields: readonly FieldSpec[];
+  /**
+   * Layout of the write form, the buffer uploaded under `cidWrite`, when it is
+   * not simply the first `writeLen` bytes of the read form. Absent for the
+   * heating settings and the clock, whose writable fields are exactly those
+   * that start below `writeLen` - which is how inetbox.py arranges them.
+   */
+  writeFields?: readonly FieldSpec[];
 }
 
 export function fieldSize(type: FieldType): number {
@@ -101,8 +103,18 @@ export const COMMAND_STATUS: CommandSpec = {
   ],
 };
 
+/** The first twelve bytes of the heating timer, in both forms: the settings layout exactly. */
+const TIMER_SETTINGS: readonly FieldSpec[] = [
+  { name: 'timer_target_temp_room', offset: 0x00, type: 'u16' },
+  { name: 'timer_heating_mode', offset: 0x02, type: 'u8' },
+  { name: 'timer_unknown_03', offset: 0x03, type: 'u8', unknown: true },
+  { name: 'timer_el_power_level', offset: 0x04, type: 'u16', mirrors: [0x08] },
+  { name: 'timer_target_temp_water', offset: 0x06, type: 'u16' },
+  { name: 'timer_energy_mix', offset: 0x0a, type: 'u8', mirrors: [0x0b] },
+];
+
 /**
- * The heating timer, as the CP Plus pushes it.
+ * The heating timer.
  *
  * inetbox.py declares this buffer 27 bytes with the schedule at 0x16-0x1A. The
  * real one is 24 bytes with the schedule at 0x13-0x17 - every schedule offset
@@ -113,8 +125,11 @@ export const COMMAND_STATUS: CommandSpec = {
  * could be mistaken for another: 23 and 47 are both above 0x10, which rules out
  * BCD, and neither shares a digit with the wall clock.
  *
- * The write form 0x3C is 18 bytes and places the flag and schedule at 0x0C-0x10
- * instead, so it is deliberately not decoded with this layout.
+ * The write form is 18 bytes: the same twelve bytes of settings, then the flag
+ * and the schedule at 0x0C-0x10 with none of the read form's seven bytes of
+ * padding. Read off the box's own uploads for the same 05:23-21:47 timer, set
+ * from the app, then changed one field at a time: only the stop time moved
+ * when the stop time was changed, only the room target when that was.
  */
 export const COMMAND_TIMER: CommandSpec = {
   cid: 0x3d,
@@ -122,15 +137,8 @@ export const COMMAND_TIMER: CommandSpec = {
   name: 'timer',
   readLen: 0x18,
   writeLen: 0x12,
-  writeFormDiffers: true,
   fields: [
-    // The first twelve bytes repeat the heating settings layout exactly.
-    { name: 'timer_target_temp_room', offset: 0x00, type: 'u16' },
-    { name: 'timer_heating_mode', offset: 0x02, type: 'u8' },
-    { name: 'timer_unknown_03', offset: 0x03, type: 'u8', unknown: true },
-    { name: 'timer_el_power_level', offset: 0x04, type: 'u16', mirrors: [0x08] },
-    { name: 'timer_target_temp_water', offset: 0x06, type: 'u16' },
-    { name: 'timer_energy_mix', offset: 0x0a, type: 'u8', mirrors: [0x0b] },
+    ...TIMER_SETTINGS,
     // Seven bytes that were zero throughout; the read form's extras.
     { name: 'timer_unknown_0c', offset: 0x0c, type: 'u8', unknown: true },
     { name: 'timer_unknown_0d', offset: 0x0d, type: 'u8', unknown: true },
@@ -146,74 +154,126 @@ export const COMMAND_TIMER: CommandSpec = {
     { name: 'timer_stop_minutes', offset: 0x16, type: 'u8' },
     { name: 'timer_stop_hours', offset: 0x17, type: 'u8' },
   ],
+  writeFields: [
+    ...TIMER_SETTINGS,
+    { name: 'timer_active', offset: 0x0c, type: 'u8' },
+    { name: 'timer_start_minutes', offset: 0x0d, type: 'u8' },
+    { name: 'timer_start_hours', offset: 0x0e, type: 'u8' },
+    { name: 'timer_stop_minutes', offset: 0x0f, type: 'u8' },
+    { name: 'timer_stop_hours', offset: 0x10, type: 'u8' },
+    { name: 'timer_unknown_11', offset: 0x11, type: 'u8', unknown: true },
+  ],
 };
 
+/** The first twelve bytes of the air-conditioning buffer, shared by its write form and both timers. */
+const AC_SETTINGS = (prefix: string): readonly FieldSpec[] => [
+  { name: `${prefix}mode`, offset: 0x00, type: 'u8' },
+  { name: `${prefix}unknown_01`, offset: 0x01, type: 'u8', unknown: true },
+  { name: `${prefix}fan_speed`, offset: 0x02, type: 'u8' },
+  { name: prefix === 'ac_' ? 'energy_mix' : `${prefix}energy_mix`, offset: 0x03, type: 'u8' },
+  { name: `${prefix}target_temp`, offset: 0x04, type: 'u16' },
+  { name: `${prefix}unknown_06`, offset: 0x06, type: 'u8', unknown: true },
+  { name: `${prefix}unknown_07`, offset: 0x07, type: 'u8', unknown: true },
+];
+
 /**
- * Air conditioning, plus the energy selection, as the iNet box UPLOADS it.
- * The one buffer that appears for every kind of change, heating or cooling.
+ * Air conditioning, plus the energy selection.
  *
- * Worked out from two captures: one driving the air conditioner through vent
- * and cool at four fan speeds, another stepping the heater through gas,
- * electricity and mix at both power levels. Every named byte was observed
- * moving in step with the command given, across fourteen buffers.
+ * The write form was worked out from two captures: one driving the air
+ * conditioner through vent and cool at four fan speeds, another stepping the
+ * heater through gas, electricity and mix at both power levels. Every named
+ * byte was observed moving in step with the command given, across fourteen
+ * buffers. The modes hot and auto were then set on their own from the app and
+ * uploaded as 0x06 and 0x07, with the fan written as 0x77 for auto every time.
  *
- * This is the twelve-byte write form only. The CP Plus also pushes an
- * eighteen-byte read form under cid 0x35 whose layout differs from offset 0x08
- * on - it carries temperatures where this has the electric power - so that cid
- * is deliberately left undecoded rather than read with these offsets.
+ * The read form is six bytes longer and is not an extension of the write form:
+ * from 0x08 on it carries the air conditioner's own sensor, then the electric
+ * power at 0x0C and the boiler temperature at 0x10, where the write form has
+ * the electric power at 0x08 and the water setpoint at 0x0A. Every one of
+ * those was pinned by the heating settings buffer or the frame 0x17 pushed in
+ * the same second, across forty-eight buffers with the unit off, venting,
+ * cooling, heating and in auto, on gas and on 900 W.
  */
 export const COMMAND_AC: CommandSpec = {
   cid: 0x35,
   cidWrite: 0x34,
   name: 'air conditioning',
-  readLen: 0x0c,
+  readLen: 0x12,
   writeLen: 0x0c,
-  writeFormOnly: true,
   fields: [
-    { name: 'ac_mode', offset: 0x00, type: 'u8' },
-    { name: 'ac_unknown_01', offset: 0x01, type: 'u8', unknown: true },
-    { name: 'ac_fan_speed', offset: 0x02, type: 'u8' },
-    { name: 'energy_mix', offset: 0x03, type: 'u8' },
-    { name: 'ac_target_temp', offset: 0x04, type: 'u16' },
-    { name: 'ac_unknown_06', offset: 0x06, type: 'u8', unknown: true },
-    { name: 'ac_unknown_07', offset: 0x07, type: 'u8', unknown: true },
+    ...AC_SETTINGS('ac_'),
+    /** The air conditioner's own sensor, as frame 0x17 bytes 0-1 report it. */
+    { name: 'ac_current_temp', offset: 0x08, type: 'u16' },
+    { name: 'ac_unknown_0a', offset: 0x0a, type: 'u8', unknown: true },
+    { name: 'ac_unknown_0b', offset: 0x0b, type: 'u8', unknown: true },
+    { name: 'el_power_level', offset: 0x0c, type: 'u16' },
+    { name: 'ac_unknown_0e', offset: 0x0e, type: 'u8', unknown: true },
+    { name: 'ac_unknown_0f', offset: 0x0f, type: 'u8', unknown: true },
+    { name: 'current_temp_water', offset: 0x10, type: 'u16' },
+  ],
+  writeFields: [
+    ...AC_SETTINGS('ac_'),
     { name: 'el_power_level', offset: 0x08, type: 'u16' },
     { name: 'target_temp_water', offset: 0x0a, type: 'u16' },
   ],
 };
 
+/** The energy selection's first six bytes, in both forms. */
+const ENERGY_SETTINGS: readonly FieldSpec[] = [
+  { name: 'energy_mix', offset: 0x00, type: 'u8', mirrors: [0x02] },
+  { name: 'energy_unknown_01', offset: 0x01, type: 'u8', unknown: true },
+  { name: 'energy_unknown_03', offset: 0x03, type: 'u8', unknown: true },
+  { name: 'energy_unknown_04', offset: 0x04, type: 'u8', unknown: true },
+  { name: 'energy_unknown_05', offset: 0x05, type: 'u8', unknown: true },
+];
+
 /**
  * The energy selection: which fuel, at what electric power, and the water
- * setpoint alongside it. Uploaded by the iNet box for heating and water
- * changes, but never for an air-conditioning change.
+ * setpoint alongside it.
  *
  * Both of its substantive fields are mirrored, the same way the status buffer
- * mirrors them. Confirmed across nine buffers spanning gas, electricity and
- * mix at 0, 900 and 1800 W.
+ * mirrors them. The write form was confirmed across nine uploads spanning gas,
+ * electricity and mix at 0, 900 and 1800 W - all from one session: the box has
+ * been seen uploading it for heating and water changes, and then, in a later
+ * session, not uploading it at all for the very same changes. The CP Plus
+ * accepted both.
  *
- * Write form only, like COMMAND_AC: the read form under cid 0x37 is eighteen
- * bytes with a different layout, so that cid is left undecoded.
+ * The read form is the write form with two bytes inserted at 0x06 and the
+ * measured room and water temperatures appended, each pinned by the status
+ * buffer pushed beside it in twenty-two buffers. The inserted pair was zero in
+ * every push but one, which read 22.0 °C as a temperature while an AC timer
+ * was being set; what it is for is open.
  */
 export const COMMAND_ENERGY: CommandSpec = {
   cid: 0x37,
   cidWrite: 0x36,
   name: 'energy',
-  readLen: 0x0c,
+  readLen: 0x12,
   writeLen: 0x0c,
-  writeFormOnly: true,
   fields: [
-    { name: 'energy_mix', offset: 0x00, type: 'u8', mirrors: [0x02] },
-    { name: 'energy_unknown_01', offset: 0x01, type: 'u8', unknown: true },
-    { name: 'energy_unknown_03', offset: 0x03, type: 'u8', unknown: true },
-    { name: 'energy_unknown_04', offset: 0x04, type: 'u8', unknown: true },
-    { name: 'energy_unknown_05', offset: 0x05, type: 'u8', unknown: true },
+    ...ENERGY_SETTINGS,
+    { name: 'energy_unknown_06', offset: 0x06, type: 'u16', unknown: true },
+    { name: 'el_power_level', offset: 0x08, type: 'u16', mirrors: [0x0c] },
+    { name: 'target_temp_water', offset: 0x0a, type: 'u16' },
+    { name: 'current_temp_room', offset: 0x0e, type: 'u16' },
+    { name: 'current_temp_water', offset: 0x10, type: 'u16' },
+  ],
+  writeFields: [
+    ...ENERGY_SETTINGS,
     { name: 'el_power_level', offset: 0x06, type: 'u16', mirrors: [0x0a] },
     { name: 'target_temp_water', offset: 0x08, type: 'u16' },
   ],
 };
 
+/** The air-conditioning timer's first twelve bytes, in both forms: the AC write form exactly. */
+const AC_TIMER_SETTINGS: readonly FieldSpec[] = [
+  ...AC_SETTINGS('ac_timer_'),
+  { name: 'ac_timer_el_power_level', offset: 0x08, type: 'u16' },
+  { name: 'ac_timer_target_temp_water', offset: 0x0a, type: 'u16' },
+];
+
 /**
- * The air-conditioning timer, as the CP Plus pushes it.
+ * The air-conditioning timer.
  *
  * Structurally identical to the heating timer: the matching settings buffer,
  * some read-only padding, then an active flag and a schedule stored as
@@ -225,8 +285,9 @@ export const COMMAND_ENERGY: CommandSpec = {
  * and stopping 20:39. As with the heating timer the values were chosen so that
  * no byte could be mistaken for another.
  *
- * The write form 0x3E is 18 bytes and puts the flag and schedule at 0x0C-0x10,
- * so it is deliberately not decoded with this layout.
+ * The write form is 18 bytes with the flag and schedule at 0x0C-0x10, exactly
+ * as the heating timer's; read off the box's uploads of a cool-22-mid timer
+ * with the same 04:17-20:39 schedule, set from the app.
  */
 export const COMMAND_AC_TIMER: CommandSpec = {
   cid: 0x3f,
@@ -234,17 +295,8 @@ export const COMMAND_AC_TIMER: CommandSpec = {
   name: 'air conditioning timer',
   readLen: 0x16,
   writeLen: 0x12,
-  writeFormDiffers: true,
   fields: [
-    { name: 'ac_timer_mode', offset: 0x00, type: 'u8' },
-    { name: 'ac_timer_unknown_01', offset: 0x01, type: 'u8', unknown: true },
-    { name: 'ac_timer_fan_speed', offset: 0x02, type: 'u8' },
-    { name: 'ac_timer_energy_mix', offset: 0x03, type: 'u8' },
-    { name: 'ac_timer_target_temp', offset: 0x04, type: 'u16' },
-    { name: 'ac_timer_unknown_06', offset: 0x06, type: 'u8', unknown: true },
-    { name: 'ac_timer_unknown_07', offset: 0x07, type: 'u8', unknown: true },
-    { name: 'ac_timer_el_power_level', offset: 0x08, type: 'u16' },
-    { name: 'ac_timer_target_temp_water', offset: 0x0a, type: 'u16' },
+    ...AC_TIMER_SETTINGS,
     { name: 'ac_timer_unknown_0c', offset: 0x0c, type: 'u8', unknown: true },
     { name: 'ac_timer_unknown_0d', offset: 0x0d, type: 'u8', unknown: true },
     { name: 'ac_timer_unknown_0e', offset: 0x0e, type: 'u8', unknown: true },
@@ -256,9 +308,22 @@ export const COMMAND_AC_TIMER: CommandSpec = {
     { name: 'ac_timer_stop_minutes', offset: 0x14, type: 'u8' },
     { name: 'ac_timer_stop_hours', offset: 0x15, type: 'u8' },
   ],
+  writeFields: [
+    ...AC_TIMER_SETTINGS,
+    { name: 'ac_timer_active', offset: 0x0c, type: 'u8' },
+    { name: 'ac_timer_start_minutes', offset: 0x0d, type: 'u8' },
+    { name: 'ac_timer_start_hours', offset: 0x0e, type: 'u8' },
+    { name: 'ac_timer_stop_minutes', offset: 0x0f, type: 'u8' },
+    { name: 'ac_timer_stop_hours', offset: 0x10, type: 'u8' },
+    { name: 'ac_timer_unknown_11', offset: 0x11, type: 'u8', unknown: true },
+  ],
 };
 
-/** The CP Plus wall clock. */
+/**
+ * The CP Plus wall clock. The write form is a prefix of the read form, but no
+ * capture has ever carried one: the clock is set on the panel, and the iNet
+ * box never writes it, not even when the app reconnects over Bluetooth.
+ */
 export const COMMAND_TIME: CommandSpec = {
   cid: 0x15,
   cidWrite: 0x14,
@@ -285,7 +350,7 @@ export const COMMAND_TIME: CommandSpec = {
  */
 export const CID_COMMAND_COUNTER_ONLY = 0x0d;
 
-/** Every layout this project knows, write-form-only ones included. */
+/** Every layout this project knows. */
 export const ALL_COMMANDS: readonly CommandSpec[] = [
   COMMAND_STATUS,
   COMMAND_AC,
@@ -297,11 +362,11 @@ export const ALL_COMMANDS: readonly CommandSpec[] = [
 
 /** Layouts reachable by the command id the CP Plus pushes. */
 export const COMMANDS: Readonly<Record<number, CommandSpec>> = Object.fromEntries(
-  ALL_COMMANDS.filter((spec) => !spec.writeFormOnly).map((spec) => [spec.cid, spec]),
+  ALL_COMMANDS.map((spec) => [spec.cid, spec]),
 );
 
 const COMMANDS_BY_WRITE_CID: Readonly<Record<number, CommandSpec>> = Object.fromEntries(
-  ALL_COMMANDS.filter((spec) => !spec.writeFormDiffers).map((spec) => [spec.cidWrite, spec]),
+  ALL_COMMANDS.map((spec) => [spec.cidWrite, spec]),
 );
 
 /** Which layout, and whether the buffer is the read or the write form of it. */
@@ -309,10 +374,10 @@ export interface CommandMatch {
   spec: CommandSpec;
   /**
    * `read` is a buffer the CP Plus sends, carrying the full layout. `write` is
-   * the form sent back to it, which carries only the writable prefix - so the
-   * same layout applies, but the read-only fields are simply absent.
+   * the form sent back to it, which carries only what can be written - the
+   * same layout's prefix for some commands, a layout of its own for others.
    */
-  form: 'read' | 'write';
+  form: BufferForm;
 }
 
 /**
@@ -335,8 +400,22 @@ export function commandFor(cid: number): CommandSpec | undefined {
   return commandMatchFor(cid)?.spec;
 }
 
-/** True when a field can be written back to the CP Plus. */
+/** The fields of one form of a command. */
+export function layoutOf(spec: CommandSpec, form: BufferForm): readonly FieldSpec[] {
+  return form === 'write' ? (spec.writeFields ?? spec.fields) : spec.fields;
+}
+
+/** The payload length of one form of a command. */
+export function lengthOf(spec: CommandSpec, form: BufferForm): number {
+  return form === 'write' ? spec.writeLen : spec.readLen;
+}
+
+/**
+ * True when a field can be written back to the CP Plus: it lies within the
+ * writable prefix, or the write form carries a field of the same name.
+ */
 export function isWritable(spec: CommandSpec, field: FieldSpec): boolean {
+  if (spec.writeFields) return spec.writeFields.some((f) => f.name === field.name);
   return field.offset + fieldSize(field.type) <= spec.writeLen;
 }
 
@@ -366,6 +445,18 @@ function readAt(payload: Uint8Array, offset: number, type: FieldType): number | 
 }
 
 /**
+ * Which form a payload is, when the caller did not say. The two forms of a
+ * command have different lengths whenever they have different layouts, so a
+ * payload of exactly the write length is the write form; anything else is
+ * taken as the read form, whose decoder tolerates a short payload.
+ */
+function formOf(spec: CommandSpec, payload: Uint8Array, form?: BufferForm): BufferForm {
+  if (form) return form;
+  if (spec.writeFields && payload.length === spec.writeLen) return 'write';
+  return 'read';
+}
+
+/**
  * Decode a buffer payload into its fields.
  *
  * A payload shorter than the layout expects yields only the fields that fit,
@@ -373,9 +464,13 @@ function readAt(payload: Uint8Array, offset: number, type: FieldType): number | 
  * bus this poorly documented an unexpected length is a thing to report, not a
  * reason to drop the data.
  */
-export function decodeFields(spec: CommandSpec, payload: Uint8Array): DecodedField[] {
+export function decodeFields(
+  spec: CommandSpec,
+  payload: Uint8Array,
+  form?: BufferForm,
+): DecodedField[] {
   const out: DecodedField[] = [];
-  for (const field of spec.fields) {
+  for (const field of layoutOf(spec, formOf(spec, payload, form))) {
     const size = fieldSize(field.type);
     if (field.offset + size > payload.length) continue;
     const value = readAt(payload, field.offset, field.type);
@@ -401,48 +496,40 @@ export function decodeFields(spec: CommandSpec, payload: Uint8Array): DecodedFie
 export function decodeFieldsToObject(
   spec: CommandSpec,
   payload: Uint8Array,
+  form?: BufferForm,
 ): Record<string, number | Uint8Array> {
-  return Object.fromEntries(decodeFields(spec, payload).map((f) => [f.name, f.value]));
+  return Object.fromEntries(decodeFields(spec, payload, form).map((f) => [f.name, f.value]));
 }
 
 /**
- * Build a writable payload from field values, filling mirrors.
+ * Build a write-form payload from field values, filling mirrors.
  *
- * Returns the writable prefix only - `writeLen` bytes. Any field not supplied
- * is left at zero, which is why the caller has to have seen a buffer from the
- * CP Plus first: writing a partially filled buffer would reset settings nobody
- * asked to change.
+ * Returns `writeLen` bytes. Any field not supplied is left at zero, which is
+ * why the caller has to have seen a buffer from the CP Plus first: writing a
+ * partially filled buffer would reset settings nobody asked to change.
  */
 export function encodeFields(spec: CommandSpec, values: Record<string, number>): Uint8Array {
-  if (spec.writeFormDiffers) {
-    // isWritable decides from readLen offsets, which are not the write form's
-    // for these, so it would silently drop or misplace every field.
-    throw new Error(
-      `${spec.name}: the write form has a different layout, so this spec cannot encode it`,
-    );
-  }
-  return encodeInto(spec, values, spec.writeLen, true);
+  return encodeInto(spec, values, 'write');
 }
 
 /**
- * Build a complete buffer payload, read-only fields included.
+ * Build a complete read-form payload, read-only fields included.
  *
  * Not used when talking to a real CP Plus - it decides those values, not us -
  * but needed to construct fixtures and to stand in for a CP Plus in tests.
  */
 export function encodeFieldsFull(spec: CommandSpec, values: Record<string, number>): Uint8Array {
-  return encodeInto(spec, values, spec.readLen, false);
+  return encodeInto(spec, values, 'read');
 }
 
 function encodeInto(
   spec: CommandSpec,
   values: Record<string, number>,
-  size: number,
-  writableOnly: boolean,
+  form: BufferForm,
 ): Uint8Array {
-  const out = new Uint8Array(size);
-  for (const field of spec.fields) {
-    if (writableOnly && !isWritable(spec, field)) continue;
+  const out = new Uint8Array(lengthOf(spec, form));
+  for (const field of layoutOf(spec, form)) {
+    if (form === 'write' && !isWritable(spec, field)) continue;
     const value = values[field.name];
     if (value === undefined) continue;
     if (field.type === 'bytes2') {

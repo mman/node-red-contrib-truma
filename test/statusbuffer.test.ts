@@ -1,13 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ALL_COMMANDS,
   COMMAND_STATUS,
-  COMMAND_TIME,
   COMMAND_TIMER,
   decodeFields,
   decodeFieldsToObject,
   encodeFields,
+  encodeFieldsFull,
   fieldSize,
   isWritable,
+  layoutOf,
+  type FieldType,
 } from '../src/truma/fields.js';
 import {
   STATUS_BUFFER_PREAMBLE,
@@ -170,41 +173,64 @@ describe('field layouts', () => {
     expect(COMMAND_STATUS.cidWrite).toBe(0x32);
   });
 
-  for (const spec of [COMMAND_STATUS, COMMAND_TIMER, COMMAND_TIME]) {
+  /** Every byte of a form claimed by exactly one field or mirror. */
+  const tiles = (fields: readonly { name: string; offset: number; type: FieldType; mirrors?: readonly number[] }[], length: number) => {
+    const covered = new Array<string | undefined>(length).fill(undefined);
+    for (const field of fields) {
+      for (const offset of [field.offset, ...(field.mirrors ?? [])]) {
+        for (let i = 0; i < fieldSize(field.type); i += 1) {
+          expect(offset + i, `${field.name} runs past the end`).toBeLessThan(length);
+          expect(covered[offset + i], `overlap at 0x${(offset + i).toString(16)}`).toBeUndefined();
+          covered[offset + i] = field.name;
+        }
+      }
+    }
+    expect(
+      covered.map((n, i) => (n ? null : i)).filter((i) => i !== null),
+      'unclaimed offsets',
+    ).toEqual([]);
+  };
+
+  for (const spec of ALL_COMMANDS) {
     describe(spec.name, () => {
       it('has fields that exactly tile its read length without overlapping', () => {
-        const covered = new Array<string | undefined>(spec.readLen).fill(undefined);
-        for (const field of spec.fields) {
-          for (const offset of [field.offset, ...(field.mirrors ?? [])]) {
-            for (let i = 0; i < fieldSize(field.type); i += 1) {
-              expect(offset + i, `${field.name} runs past readLen`).toBeLessThan(spec.readLen);
-              expect(
-                covered[offset + i],
-                `overlap at 0x${(offset + i).toString(16)}`,
-              ).toBeUndefined();
-              covered[offset + i] = field.name;
-            }
-          }
-        }
-        expect(
-          covered.map((n, i) => (n ? null : i)).filter((i) => i !== null),
-          'unclaimed offsets',
-        ).toEqual([]);
+        tiles(spec.fields, spec.readLen);
+      });
+
+      it('has a write form that exactly tiles its write length', () => {
+        // Where the write form is the read form's prefix, only the fields
+        // within it belong to the write; the rest are read-only.
+        tiles(
+          layoutOf(spec, 'write').filter((f) => isWritable(spec, f)),
+          spec.writeLen,
+        );
       });
 
       it('writes cid - 1', () => {
         expect(spec.cidWrite).toBe(spec.cid - 1);
       });
 
-      it('has a writable prefix that ends on a field boundary', () => {
-        for (const field of spec.fields) {
-          const ends = field.offset + fieldSize(field.type);
-          // A field must be wholly writable or wholly not; a field straddling
-          // writeLen would mean the layout is wrong.
-          if (field.offset < spec.writeLen) expect(ends).toBeLessThanOrEqual(spec.writeLen);
-          expect(isWritable(spec, field)).toBe(ends <= spec.writeLen);
-        }
-      });
+      if (spec.writeFields) {
+        it('has a write form of its own, of a length that tells it apart', () => {
+          // The decoder infers the form from the length when not told.
+          expect(spec.writeLen).not.toBe(spec.readLen);
+          for (const field of spec.writeFields!) expect(isWritable(spec, field)).toBe(true);
+          const writable = new Set(spec.writeFields!.map((f) => f.name));
+          for (const field of spec.fields) {
+            expect(isWritable(spec, field), field.name).toBe(writable.has(field.name));
+          }
+        });
+      } else {
+        it('has a writable prefix that ends on a field boundary', () => {
+          for (const field of spec.fields) {
+            const ends = field.offset + fieldSize(field.type);
+            // A field must be wholly writable or wholly not; a field straddling
+            // writeLen would mean the layout is wrong.
+            if (field.offset < spec.writeLen) expect(ends).toBeLessThanOrEqual(spec.writeLen);
+            expect(isWritable(spec, field)).toBe(ends <= spec.writeLen);
+          }
+        });
+      }
     });
   }
 });
@@ -236,6 +262,36 @@ describe('encodeFields', () => {
     expect(() => encodeFields({ ...COMMAND_STATUS, writeLen: 0x14 }, { error_code: 1 })).toThrow(
       /cannot encode raw field/,
     );
+  });
+
+  it('encodes the timer write form the real box uploaded, schedule at 0x0C', () => {
+    const out = encodeFields(COMMAND_TIMER, {
+      timer_target_temp_room: 2920,
+      timer_heating_mode: 1,
+      timer_energy_mix: 1,
+      timer_active: 1,
+      timer_start_minutes: 23,
+      timer_start_hours: 5,
+      timer_stop_minutes: 47,
+      timer_stop_hours: 21,
+    });
+    expect(toHex(out)).toBe('68 0b 01 00 00 00 00 00 00 00 01 01 01 17 05 2f 15 00');
+    expect(out).toHaveLength(COMMAND_TIMER.writeLen);
+  });
+
+  it('decodes each form with its own layout, told or inferred from the length', () => {
+    const write = hex('68 0b 01 00 00 00 00 00 00 00 01 01 01 17 05 2f 15 00');
+    expect(decodeFieldsToObject(COMMAND_TIMER, write, 'write')).toMatchObject({
+      timer_active: 1,
+      timer_start_hours: 5,
+      timer_stop_hours: 21,
+    });
+    expect(decodeFieldsToObject(COMMAND_TIMER, write)).toMatchObject({ timer_start_hours: 5 });
+    // The read form has the schedule seven bytes further on.
+    const read = encodeFieldsFull(COMMAND_TIMER, { timer_active: 1, timer_start_hours: 5 });
+    expect(read[0x13]).toBe(1);
+    expect(read[0x15]).toBe(5);
+    expect(decodeFieldsToObject(COMMAND_TIMER, read)).toMatchObject({ timer_start_hours: 5 });
   });
 });
 

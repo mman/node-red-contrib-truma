@@ -213,3 +213,52 @@ describe('projectIntent', () => {
     expect(JSON.stringify(idle)).toBe(before);
   });
 });
+
+describe('the energy selection in the control view', () => {
+  it('reads the source and power the CP Plus reports', () => {
+    expect(finalControl('real-energy-el1800-to-mix1800.lin').energy).toEqual({
+      source: 'mix',
+      power: 1800,
+    });
+    expect(finalControl('real-energy-mix900-to-gas.lin').energy).toEqual({
+      source: 'gas',
+      power: 0,
+    });
+    expect(finalControl('real-idle-inetbox.lin').energy).toEqual({ source: 'gas', power: 0 });
+  });
+
+  it('is null until the settings are known', () => {
+    const c = deriveControl({
+      state: emptyState(),
+      live: false,
+      txEnabled: false,
+      mode: 'passive',
+      persistedAgeMs: null,
+      pending: null,
+    });
+    expect(c.energy).toEqual({ source: null, power: null });
+  });
+
+  it('projects an energy intent with the planner’s coupling', () => {
+    const c = finalControl('real-energy-mix900-to-gas.lin');
+    expect(projectIntent(c, { energy: { source: 'electricity' } }).energy).toEqual({
+      source: 'electricity',
+      power: 900,
+    });
+    expect(projectIntent(c, { energy: { source: 'mix', power: 1800 } }).energy).toEqual({
+      source: 'mix',
+      power: 1800,
+    });
+    const onMix = finalControl('real-energy-el1800-to-mix1800.lin');
+    expect(projectIntent(onMix, { energy: { power: 900 } }).energy).toEqual({
+      source: 'mix',
+      power: 900,
+    });
+    expect(projectIntent(onMix, { energy: { source: 'gas' } }).energy).toEqual({
+      source: 'gas',
+      power: 0,
+    });
+    // Untouched by anything else.
+    expect(projectIntent(onMix, { heating: { on: false } }).energy).toEqual(onMix.energy);
+  });
+});

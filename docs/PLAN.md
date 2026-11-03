@@ -4,6 +4,54 @@ The working plan for the control phase, with its status. The design sections bel
 plan as approved on 2026-10-19; the status section is kept current so that work can resume
 from this file alone.
 
+## Status as of 2026-11-03
+
+**A second capture campaign, and one new blocker.** The real iNet box was put back on the bus on
+2026-11-02 and driven from the Truma app over Bluetooth, one setting at a time, with Node-RED
+stopped so `tools/capture-remote.sh` had the port. Twenty-one captures were promoted to fixtures
+(49 `real-*.lin` in all) and the suite is 1,061 tests.
+
+What the session closed:
+
+- **Energy source and electric power are writable.** New `energy` intent section
+  (`{"energy":{"source":"mix","power":1800}}`), with the app's own coupling: gas is always 0 W, an
+  electric source keeps the power running or takes 900 W, a power alone needs an electric source.
+  Five captures walk gas → el 900 → el 1800 → mix 1800 → mix 900 → gas and the planner reproduces
+  each one's uploads byte for byte.
+- **Both forms of all six commands are decoded.** The write forms `0x3C`, `0x3E`, `0x34`, `0x36`
+  from the box's uploads, the read forms `0x35` and `0x37` - previously left undecoded on purpose -
+  pinned against the settings buffer or frame `0x17` beside them. `CommandSpec` now carries
+  `writeFields` instead of the old `writeFormDiffers` / `writeFormOnly` flags, and timers encode.
+- **AC hot `0x06` and auto `0x07` are attested by name**, each set alone from the app; the auto fan
+  `0x77` is what the box writes whenever the mode is auto and cannot be asked for (the app greys
+  the selector out). Bytes 0-1 of `0x17` are settled as the unit's own sensor - the same value sits
+  at `0x08` of the `0x35` read form.
+- **The master rests only while the heater is idle.** Two ten-minute recordings, identical but for
+  the burner: twenty pauses over 8 s with it off, longest gap 159 ms with it running.
+- **Mutual exclusion is the hardware's too**, not only our policy: the panel drops the room heating
+  when the AC goes to cool, and the app uploads an AC-off buffer before a heating-on.
+- Negatives, each costing a capture and worth not repeating: the box never writes the clock
+  (`0x14` in no capture, and an app reconnect writes nothing); no energy timer in the app, so
+  `0x40`/`0x41` stays panel-only; fan-only ventilation and boost are panel-only.
+
+**The blocker: the master has two schedules.** Four captures show it pipelining the transport
+slots - the `0x3D` after a request carries the _previous_ request's answer, so each slave replies
+one slot later. Our responder answers the next `0x3D`, so on such a bus it would transmit in NAD
+`0x01`'s or `0x02`'s slot, and the collision guard would not catch it (it watches for another
+device answering _as the iNet box_). The two captures with no status buffer at all pipeline from
+end to end; two more caught the switch to the tight schedule mid-recording, once and never back;
+the trigger is unknown - one transition falls 16 s before that capture's first buffer and the
+other 9 s after it. Every write this code has made met the tight schedule, because a command
+needs a settings push to seed it and pushes only happen there, but that is a coincidence, not a
+guarantee. The presence duties have no such protection.
+
+So, before P4 or any further unattended active running: **teach the slave to wait for its slot**.
+The shape of a fix is to count 0x3D slots since the request and hold the answer when the bus is
+pipelined, detecting which schedule is running from whether the slot after a request carries
+another NAD's answer. `test/real-capture-app.test.ts` measures both schedules and the four
+fixtures are in `test/helpers.ts`'s `PIPELINED_CAPTURES`, set aside by the shadow oracle until
+then.
+
 ## Status as of 2026-10-22
 
 **Done and proven on the real bus.** The real iNet box has been unplugged, permanently, since
@@ -116,7 +164,13 @@ rebuilt; and Tailscale subnet routing was advertised with IP forwarding off.
 - The bus is currently without any iNet box between sessions. The CP Plus polls for one
   indefinitely and takes it back without registration; no harm in leaving it.
 
-### Remaining, in order
+### Remaining, in order (revised 2026-11-03)
+
+0. **The pipelined schedule** - see the status section above. This now comes before P4: it is the
+   one open question with a safety consequence, and it bears on every minute the node spends in
+   active mode on a quiet bus.
+
+### Remaining, as planned on 2026-10-22
 
 1. **P3** - install into Node-RED (ask first), restart, verify the node appears in passive mode,
    then set mode `active` + confirmation in the editor. Check: redeploy twice (port re-acquired),
@@ -135,11 +189,12 @@ rebuilt; and Tailscale subnet routing was advertised with IP forwarding off.
 2. **P4** - run as the permanent box for days with "Capture to" on: 0 guard trips, 0 missed
    `0x18`, every command confirmed, flat memory, stable loop delay.
 3. Optional: `uploadSequence: minimal` experiment (single `0x32`) to learn what the extra buffers
-   are for; the `--delay-ms` sweep beyond 12 ms to find the real acceptance window; energy
-   source / electric power as writable fields (`0x36` composition is already proven).
-4. Open protocol questions (not blocking): what makes the master pause; command ids `0x0b`
-   (registration only) and `0x17`-as-cid; what the `ventOrOperating` low nibble counts; what
-   drives the `error_code` alternation during a fault.
+   are for - the 2026-11 box sent fewer buffers for the same changes and the CP Plus accepted
+   them, so the extras may simply be belt and braces; the `--delay-ms` sweep beyond 12 ms to find
+   the real acceptance window. _Energy source and electric power are done, 2026-11-03._
+4. Open protocol questions (not blocking): command ids `0x0b` (registration only) and
+   `0x17`-as-cid; what the `ventOrOperating` low nibble counts; what drives the `error_code`
+   alternation during a fault. _What makes the master pause is answered: the heater running._
 
 ---
 

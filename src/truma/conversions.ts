@@ -76,7 +76,7 @@ export function codeFor(
 
 /**
  * Operating status. The first four codes are inetbox.py's; the last three were
- * observed on a real Combi 4, which never reported any of inetbox.py's.
+ * observed on a real Combi 6 E, which never reported any of inetbox.py's.
  *
  * The readings are from behaviour rather than documentation: 0x02 appears
  * whenever everything is switched off, 0x06 for a few seconds immediately
@@ -115,11 +115,12 @@ export const OPERATING_STATUS: Readonly<Record<number, string>> = {
  *    eco. The bus showed 0x01 -> 0x0A -> 0x0B -> 0x0A -> 0x01, a palindrome
  *    whose centre is boost whatever order anyone remembers.
  *
- * Two quirks worth knowing. SMS control offers only eco and high, so boost is
- * panel-only. And the panel would not offer boost at a 17 °C setpoint - the
- * operator had to raise the target to 23 °C first - so the mode may not be
- * independent of the target, which anything writing these fields should
- * establish rather than assume.
+ * Two quirks worth knowing. SMS control and the Truma app offer only eco and
+ * high, so boost is panel-only. And the panel would not offer boost at a 17 °C
+ * setpoint - the operator had to raise the target to 23 °C first - so the mode
+ * may not be independent of the target, which anything writing these fields
+ * should establish rather than assume; high at 17 °C, sent from the app, was
+ * accepted and pushed back unchanged.
  */
 export const HEATING_MODE: Readonly<Record<number, string>> = {
   0: 'off',

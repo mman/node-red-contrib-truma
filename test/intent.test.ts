@@ -27,6 +27,21 @@ describe('parseIntent', () => {
       water: { mode: 'off' },
       ac: { on: false },
     });
+    expect(ok({ energy: { source: 'mix', power: 1800 } })).toEqual({
+      energy: { source: 'mix', power: 1800 },
+    });
+    expect(ok({ energy: { power: 900 } })).toEqual({ energy: { power: 900 } });
+  });
+
+  it('checks the energy vocabulary: three sources, two powers, none for gas', () => {
+    expect(bad({ energy: { source: 'coal' } })).toContain(
+      'energy.source must be one of gas, electricity, mix',
+    );
+    expect(bad({ energy: { power: 1000 } })).toContain('energy.power must be one of 900, 1800');
+    expect(bad({ energy: { power: '900' } })).toContain('energy.power');
+    expect(bad({ energy: { source: 'gas', power: 900 } })).toContain('gas but energy.power');
+    expect(bad({ energy: { watts: 900 } })).toContain('energy.watts');
+    expect(bad({ energy: {} })).toContain('nothing to set in energy');
   });
 
   it('refuses the planner-level keys: there is one vocabulary', () => {
@@ -127,5 +142,14 @@ describe('toCommandInput', () => {
     expect(
       toCommandInput({ heating: { on: true, target: 20 }, water: { mode: 'eco' } }, off),
     ).toEqual({ heatingMode: 'eco', targetTempRoom: 20, targetTempWater: 'eco' });
+  });
+
+  it('passes energy through as it is; the planner couples source and power', () => {
+    expect(toCommandInput({ energy: { source: 'mix', power: 1800 } }, off)).toEqual({
+      energy: { source: 'mix', power: 1800 },
+    });
+    expect(toCommandInput({ energy: { power: 900 } }, running)).toEqual({
+      energy: { power: 900 },
+    });
   });
 });

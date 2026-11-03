@@ -28,9 +28,9 @@
  * Pure: state in, control out.
  */
 
-import type { AcModeLabel, HeatingModeLabel, WaterLabel } from './command.js';
+import type { AcModeLabel, EnergySourceLabel, HeatingModeLabel, WaterLabel } from './command.js';
 import { CP_PLUS_DISPLAY_HEATING_ON, type Enumerated } from './conversions.js';
-import { AC_MODES, HEATING_MODES, WATER_MODES, type Intent } from './intent.js';
+import { AC_MODES, ENERGY_SOURCES, HEATING_MODES, WATER_MODES, type Intent } from './intent.js';
 import type { CommandPhase } from './slave.js';
 import type { TrumaState } from './state.js';
 
@@ -76,6 +76,12 @@ export interface TrumaControl {
     current: number | null;
     /** No better signal than `on` is decoded yet. */
     active: boolean | null;
+  };
+  energy: {
+    /** Which fuel the heater runs on; null until known. */
+    source: EnergySourceLabel | null;
+    /** Electric power in watts: 0 on gas, 900 or 1800 otherwise. */
+    power: number | null;
   };
   fault: {
     /** The panel's error code, e.g. 632; null when none. */
@@ -167,6 +173,10 @@ export function deriveControl(inputs: ControlInputs): TrumaControl {
       current: ac.ambientTemp,
       active: acMode === null ? null : acMode !== 'off',
     },
+    energy: {
+      source: known ? labelIn(settings.energyMix, ENERGY_SOURCES) : null,
+      power: known ? settings.elPowerLevel : null,
+    },
     fault: {
       code: errorCode,
       active: errorCode !== null || display.heatingStatus2?.code === HEATING_STATUS_2_ERROR,
@@ -197,7 +207,16 @@ export function projectIntent(control: TrumaControl, intent: Intent): TrumaContr
     heating: { ...control.heating },
     water: { ...control.water },
     ac: { ...control.ac },
+    energy: { ...control.energy },
   };
+  const e = intent.energy;
+  if (e) {
+    // The planner's coupling: gas is 0 W, an electric source keeps or defaults its power.
+    if (e.source !== undefined) next.energy.source = e.source;
+    if (next.energy.source === 'gas') next.energy.power = 0;
+    else if (e.power !== undefined) next.energy.power = e.power;
+    else if (!next.energy.power) next.energy.power = 900;
+  }
   const h = intent.heating;
   if (h) {
     if (h.on === false || h.mode === 'off') {

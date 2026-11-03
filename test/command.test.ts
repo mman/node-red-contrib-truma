@@ -3,6 +3,7 @@ import { parseCapture } from '../src/capture/format.js';
 import { replay } from '../src/replay.js';
 import { LIN_ID } from '../src/lin/pid.js';
 import {
+  AC_FAN_AUTO,
   DEFAULT_TARGET_TEMP_ROOM,
   describeValues,
   planUploads,
@@ -308,10 +309,11 @@ describe('validateCommand', () => {
     expect(r.command.values.el_power_level).toBe(seedValues(seed).el_power_level);
   });
 
-  it('plans four buffers for heating, two for AC, one for the minimal experiment', () => {
+  it('plans four buffers for heating, two for AC or energy, one for the minimal experiment', () => {
     const heating = validateCommand({ heatingMode: 'eco' }, seed);
     const ac = validateCommand({ ac: { mode: 'vent' } }, seed);
-    if (!heating.ok || !ac.ok) throw new Error('unreachable');
+    const energy = validateCommand({ energy: { source: 'mix' } }, seed);
+    if (!heating.ok || !ac.ok || !energy.ok) throw new Error('unreachable');
     expect(planUploads(heating.command).map((u) => u.cid)).toEqual([
       COMMAND_ENERGY.cidWrite,
       COMMAND_STATUS.cidWrite,
@@ -322,9 +324,175 @@ describe('validateCommand', () => {
       COMMAND_AC.cidWrite,
       COMMAND_AC.cidWrite,
     ]);
+    expect(planUploads(energy.command).map((u) => u.cid)).toEqual([
+      COMMAND_STATUS.cidWrite,
+      COMMAND_AC.cidWrite,
+    ]);
     expect(planUploads(heating.command, 'minimal').map((u) => u.cid)).toEqual([
       COMMAND_STATUS.cidWrite,
     ]);
+    expect(planUploads(energy.command, 'minimal').map((u) => u.cid)).toEqual([
+      COMMAND_STATUS.cidWrite,
+    ]);
     for (const u of planUploads(heating.command)) expect(u.payload).toHaveLength(12);
+    // An energy change alongside a heating one rides in the heating sequence.
+    const both = validateCommand({ heatingMode: 'eco', energy: { source: 'mix' } }, seed);
+    if (!both.ok) throw new Error('unreachable');
+    expect(planUploads(both.command)).toHaveLength(4);
+  });
+
+  it('couples the energy source and the electric power the way the app does', () => {
+    // Gas is 0 W; an electric source keeps the power already running, or
+    // takes 900 W when none was; a power on its own needs an electric source.
+    expect(ok({ energy: { source: 'gas' } })).toMatchObject({ energySource: 'gas', elPowerLevel: 0 });
+    expect(ok({ energy: { source: 'electricity' } })).toMatchObject({
+      energySource: 'electricity',
+      elPowerLevel: 900,
+    });
+    expect(ok({ energy: { source: 'mix', power: 1800 } })).toMatchObject({
+      energySource: 'mix',
+      elPowerLevel: 1800,
+    });
+    const onMix: WriteSeed = {
+      ...seed,
+      status: hex('68 0b 01 00 08 07 00 00 08 07 03 03 6c 0c 07 0b 07 00 00 00'),
+    };
+    expect(ok({ energy: { source: 'electricity' } }, onMix)).toMatchObject({
+      energySource: 'electricity',
+      elPowerLevel: 1800,
+    });
+    expect(ok({ energy: { power: 900 } }, onMix)).toMatchObject({
+      energySource: 'mix',
+      elPowerLevel: 900,
+    });
+    expect(ok({ energy: { source: 'gas' } }, onMix)).toMatchObject({
+      energySource: 'gas',
+      elPowerLevel: 0,
+    });
+    expect(errorsOf({ energy: { power: 900 } })).toEqual([expect.stringContaining('on gas')]);
+    expect(errorsOf({ energy: { source: 'gas', power: 900 } })).toEqual([
+      expect.stringContaining('gas takes no electric power'),
+    ]);
+    expect(errorsOf({ energy: { power: 1000 } })).toEqual([expect.stringContaining('900, 1800')]);
+    expect(errorsOf({ energy: { source: 'coal' as never } })).toEqual([
+      expect.stringContaining('energy.source'),
+    ]);
+    expect(errorsOf({ energy: {} })).toEqual(['nothing to set']);
+  });
+
+  it('writes the fan as "choose" in auto, and refuses a chosen speed there', () => {
+    expect(ok({ ac: { mode: 'auto', targetTemp: 22 } })).toMatchObject({
+      acMode: 'auto',
+      acFanSpeed: 'auto',
+      acTargetTemp: 22,
+    });
+    expect(errorsOf({ ac: { mode: 'auto', fanSpeed: 'mid' } })).toEqual([
+      expect.stringContaining('auto mode'),
+    ]);
+    // Merged into an auto seed, a heating command carries 0x77 too, whatever
+    // speed frame 0x17 showed the unit picking.
+    const inAuto: WriteSeed = { ...seed, ac: { mode: 7, fanSpeed: 0x72, targetTemp: 22 } };
+    expect(seedValues(inAuto).ac_fan_speed).toBe(AC_FAN_AUTO);
+    expect(errorsOf({ ac: { fanSpeed: 'mid' } }, inAuto)).toEqual([
+      expect.stringContaining('auto mode'),
+    ]);
+    // Leaving auto for a mode that needs a speed takes low unless one is named.
+    expect(ok({ ac: { mode: 'cool' } }, inAuto)).toMatchObject({ acFanSpeed: 'low' });
+    expect(ok({ ac: { mode: 'cool', fanSpeed: 'high' } }, inAuto)).toMatchObject({
+      acFanSpeed: 'high',
+    });
+    expect(ok({ ac: { mode: 'off' } }, inAuto)).toMatchObject({ acFanSpeed: 'off' });
+  });
+});
+
+/**
+ * The second session's captures, each the app changing one thing. The seed a
+ * command merged into is the last settings push of the capture before it in
+ * the chain - the real bytes, since the CP Plus pushed nothing between - and
+ * what the box uploaded last is what we must produce.
+ */
+describe('an energy command reproduces the real box’s last uploads byte for byte', () => {
+  function lastOf(name: string) {
+    const { result, uploads } = realCommand(name);
+    const status = [...result.trumaEvents]
+      .reverse()
+      .find(
+        (e) =>
+          e.kind === 'status-buffer' && e.direction === 'from-cp-plus' && e.buffer.cid === 0x33,
+      );
+    if (!status || status.kind !== 'status-buffer') throw new Error(`no 0x33 in ${name}`);
+    const ac = [...result.trumaEvents]
+      .reverse()
+      .find((e) => e.kind === 'ac' && e.id === LIN_ID.AC_STATUS);
+    if (!ac || ac.kind !== 'ac') throw new Error(`no 0x17 in ${name}`);
+    const lastOfCid = (cid: number) => uploads.filter((u) => u.cid === cid).at(-1)?.payload;
+    return {
+      status: status.buffer.payload,
+      ac: { mode: ac.fields.mode.code, fanSpeed: ac.fields.fanSpeed.code, targetTemp: ac.fields.targetTemp },
+      settingsUpload: lastOfCid(COMMAND_STATUS.cidWrite),
+      acUpload: lastOfCid(COMMAND_AC.cidWrite),
+    };
+  }
+  const seedFrom = (prev: ReturnType<typeof lastOf>): WriteSeed => ({
+    status: prev.status,
+    statusTMs: 0,
+    ac: prev.ac,
+    acTMs: 0,
+  });
+
+  const chain: [string, string, TrumaCommandInput][] = [
+    ['real-energy-mix900-to-gas.lin', 'real-energy-gas-to-el900.lin', { energy: { source: 'electricity' } }],
+    ['real-energy-el900-to-el1800.lin', 'real-energy-el1800-to-mix1800.lin', { energy: { source: 'mix' } }],
+    ['real-energy-el1800-to-mix1800.lin', 'real-energy-mix1800-to-mix900.lin', { energy: { power: 900 } }],
+    ['real-energy-mix1800-to-mix900.lin', 'real-energy-mix900-to-gas.lin', { energy: { source: 'gas' } }],
+  ];
+
+  for (const [before, after, input] of chain) {
+    it(`${JSON.stringify(input)} seeded from ${before} gives ${after}'s last 0x32 and 0x34`, () => {
+      const prev = lastOf(before);
+      const real = lastOf(after);
+      const ours = plan(input, seedFrom(prev));
+      expect(ours).toEqual([
+        { cid: 0x32, payload: real.settingsUpload },
+        { cid: 0x34, payload: real.acUpload },
+      ]);
+    });
+  }
+
+  it('electricity 900 -> 1800 W, which the capture missed the upload of', () => {
+    const prev = lastOf('real-energy-gas-to-el900.lin');
+    const after = lastOf('real-energy-el900-to-el1800.lin');
+    const ours = plan({ energy: { power: 1800 } }, seedFrom(prev));
+    // No upload to compare with; the CP Plus's push after the change is the
+    // settings prefix we must have sent.
+    expect(ours[0]!.payload).toBe(toHex(after.status.subarray(0, 12)));
+  });
+});
+
+describe('an AC command reproduces the real box’s uploads from the app', () => {
+  const seedOf = (name: string, ac: WriteSeed['ac']): WriteSeed => {
+    const { result } = realCommand(name);
+    const status = [...result.trumaEvents]
+      .reverse()
+      .find((e) => e.kind === 'status-buffer' && e.buffer.cid === 0x33);
+    if (!status || status.kind !== 'status-buffer') throw new Error('no 0x33');
+    return { status: status.buffer.payload, statusTMs: 0, ac, acTMs: 0 };
+  };
+
+  it('hot at 24 °C with the fan on low', () => {
+    const { uploads } = realCommand('real-ac-hot-from-app.lin');
+    const seed = seedOf('real-ac-hot-from-app.lin', { mode: 0, fanSpeed: 0x72, targetTemp: 22 });
+    const ours = plan({ ac: { mode: 'hot', fanSpeed: 'low', targetTemp: 24 } }, seed);
+    expect(ours[0]!.payload).toBe(uploads.at(-1)!.payload);
+    expect(ours[0]!.payload).toBe('06 00 71 01 9a 0b 00 00 00 00 00 00');
+  });
+
+  it('auto, keeping the 24 °C target, then auto at 22 °C - the fan written as 0x77 both times', () => {
+    const { uploads } = realCommand('real-ac-auto-from-app.lin');
+    const seed = seedOf('real-ac-auto-from-app.lin', { mode: 6, fanSpeed: 0x71, targetTemp: 24 });
+    expect(plan({ ac: { mode: 'auto' } }, seed)[0]!.payload).toBe(uploads[0]!.payload);
+    const inAuto: WriteSeed = { ...seed, ac: { mode: 7, fanSpeed: 0x72, targetTemp: 24 } };
+    expect(plan({ ac: { targetTemp: 22 } }, inAuto)[0]!.payload).toBe(uploads[1]!.payload);
+    expect(uploads[1]!.payload).toBe('07 00 77 01 86 0b 00 00 00 00 00 00');
   });
 });

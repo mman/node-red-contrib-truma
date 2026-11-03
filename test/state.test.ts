@@ -9,7 +9,12 @@ import {
   summarise,
   type TrumaState,
 } from '../src/truma/state.js';
-import { COMMAND_STATUS, COMMAND_TIME, COMMAND_TIMER } from '../src/truma/fields.js';
+import {
+  COMMAND_AC_TIMER,
+  COMMAND_STATUS,
+  COMMAND_TIME,
+  COMMAND_TIMER,
+} from '../src/truma/fields.js';
 import { SID } from '../src/truma/decoder.js';
 import {
   displayFrames,
@@ -134,6 +139,34 @@ describe('applyEvents', () => {
     expect(state.settings.timerStop).toBe('08:00');
     expect(state.settings.timerActive).toBe(1);
     expect(state.settings.timerTargetTempRoom).toBe(18);
+  });
+
+  it('assembles the air-conditioning timer the same way, from its own layout', () => {
+    const payload = encodeFieldsFull(COMMAND_AC_TIMER, {
+      ac_timer_active: 1,
+      ac_timer_mode: 5,
+      ac_timer_fan_speed: 0x72,
+      ac_timer_target_temp: tempToCode(22),
+      ac_timer_start_hours: 4,
+      ac_timer_start_minutes: 17,
+      ac_timer_stop_hours: 20,
+      ac_timer_stop_minutes: 39,
+    });
+    const state = decode(
+      transferFrames(
+        LIN_ID.TP_MASTER_TO_SLAVE,
+        SID.DOWNLOAD,
+        statusBuffer(COMMAND_AC_TIMER.cid, 1, payload),
+      ),
+    );
+    expect(state.settings.acTimerStart).toBe('04:17');
+    expect(state.settings.acTimerStop).toBe('20:39');
+    expect(state.settings.acTimerActive).toBe(1);
+    expect(state.settings.acTimerMode).toMatchObject({ label: 'cool' });
+    expect(state.settings.acTimerFanSpeed).toMatchObject({ label: 'mid' });
+    expect(state.settings.acTimerTargetTemp).toBe(22);
+    // The heating timer is untouched by it.
+    expect(state.settings.timerStart).toBeNull();
   });
 
   it('records every command id it has seen, in order', () => {

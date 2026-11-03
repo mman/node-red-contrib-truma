@@ -162,7 +162,13 @@ export function renderState(state: TrumaState): string {
     if (settings.wallTime)
       lines.push(`  clock              ${settings.wallTime} (${enumText(settings.clockSource)})`);
     if (settings.timerStart)
-      lines.push(`  timer              ${settings.timerStart} - ${settings.timerStop}`);
+      lines.push(
+        `  timer              ${settings.timerStart} - ${settings.timerStop}${settings.timerActive ? '' : ' (off)'}`,
+      );
+    if (settings.acTimerStart)
+      lines.push(
+        `  ac timer           ${settings.acTimerStart} - ${settings.acTimerStop}${settings.acTimerActive ? '' : ' (off)'}`,
+      );
   }
 
   lines.push('');

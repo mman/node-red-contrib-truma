@@ -10,6 +10,7 @@
  *   { "heating": { "on": true, "mode": "eco", "target": 19 } }
  *   { "water":   { "mode": "hot" } }
  *   { "ac":      { "on": true, "mode": "cool", "fan": "low", "target": 22 } }
+ *   { "energy":  { "source": "mix", "power": 1800 } }
  *
  * `on` is a shorthand that needs the current values to resolve - "on" keeps
  * the mode the appliance already runs in, and only falls back to a default
@@ -21,15 +22,18 @@
 import type {
   AcFanLabel,
   AcModeLabel,
+  EnergySourceLabel,
   HeatingModeLabel,
   TrumaCommandInput,
   WaterLabel,
 } from './command.js';
+import { EL_POWERS } from './command.js';
 
 export interface Intent {
   heating?: { on?: boolean; mode?: HeatingModeLabel; target?: number | null };
   water?: { mode?: WaterLabel };
   ac?: { on?: boolean; mode?: AcModeLabel; fan?: AcFanLabel; target?: number | null };
+  energy?: { source?: EnergySourceLabel; power?: number };
 }
 
 export type ParsedIntent = { ok: true; intent: Intent } | { ok: false; error: string };
@@ -38,13 +42,15 @@ export const HEATING_MODES: readonly HeatingModeLabel[] = ['off', 'eco', 'high',
 export const WATER_MODES: readonly WaterLabel[] = ['off', 'eco', 'hot', 'boost'];
 export const AC_MODES: readonly AcModeLabel[] = ['off', 'vent', 'cool', 'hot', 'auto'];
 export const AC_FANS: readonly AcFanLabel[] = ['low', 'mid', 'high', 'night'];
+export const ENERGY_SOURCES: readonly EnergySourceLabel[] = ['gas', 'electricity', 'mix'];
 
-const SECTIONS = ['heating', 'water', 'ac'] as const;
+const SECTIONS = ['heating', 'water', 'ac', 'energy'] as const;
 type Section = (typeof SECTIONS)[number];
 const FIELDS: Readonly<Record<Section, readonly string[]>> = {
   heating: ['on', 'mode', 'target'],
   water: ['mode'],
   ac: ['on', 'mode', 'fan', 'target'],
+  energy: ['source', 'power'],
 };
 
 /** For error messages and help text: the smallest useful command. */
@@ -79,6 +85,12 @@ function checkTarget(path: string, value: unknown): string | undefined {
   if (value === undefined || value === null) return undefined;
   if (typeof value === 'number' && Number.isFinite(value)) return undefined;
   return `${path} must be a number of °C or null; got ${JSON.stringify(value)}`;
+}
+
+function checkPower(path: string, value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value === 'number' && EL_POWERS.includes(value)) return undefined;
+  return `${path} must be one of ${EL_POWERS.join(', ')} W; got ${JSON.stringify(value)}`;
 }
 
 /**
@@ -134,8 +146,14 @@ export function parseIntent(payload: unknown): ParsedIntent {
       section === 'ac' ? checkEnum('ac.mode', value.mode, AC_MODES) : undefined,
       section === 'ac' ? checkEnum('ac.fan', value.fan, AC_FANS) : undefined,
       checkTarget(`${section}.target`, value.target),
+      section === 'energy' ? checkEnum('energy.source', value.source, ENERGY_SOURCES) : undefined,
+      section === 'energy' ? checkPower('energy.power', value.power) : undefined,
     ].filter((p): p is string => p !== undefined);
     if (problems.length > 0) return { ok: false, error: problems.join('; ') };
+    // Gas has no electric power; asking for both is a contradiction, not a merge.
+    if (section === 'energy' && value.source === 'gas' && value.power !== undefined) {
+      return { ok: false, error: 'energy.source is gas but energy.power is set' };
+    }
 
     // "on: true, mode: off" asks for two things at once; refuse rather than pick.
     if (value.on === true && value.mode === 'off') {
@@ -159,7 +177,8 @@ export function parseIntent(payload: unknown): ParsedIntent {
  * it was off. `on: false` is simply the mode `off`; anything else given
  * alongside it is dropped, since the planner zeroes it anyway. A target on
  * its own passes through: the planner already treats a room target alone as
- * "switch on at this temperature".
+ * "switch on at this temperature". Energy passes through as it is; the
+ * planner couples source and power.
  */
 export function toCommandInput(intent: Intent, current: CurrentModes): TrumaCommandInput {
   const out: TrumaCommandInput = {};
@@ -185,6 +204,13 @@ export function toCommandInput(intent: Intent, current: CurrentModes): TrumaComm
       if (a.target !== undefined) ac.targetTemp = a.target;
     }
     out.ac = ac;
+  }
+  const e = intent.energy;
+  if (e) {
+    const energy: NonNullable<TrumaCommandInput['energy']> = {};
+    if (e.source !== undefined) energy.source = e.source;
+    if (e.power !== undefined) energy.power = e.power;
+    out.energy = energy;
   }
   return out;
 }
