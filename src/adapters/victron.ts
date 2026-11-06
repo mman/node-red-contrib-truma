@@ -124,6 +124,19 @@ export interface VictronOptions {
   output: string;
   /** The path on a virtual temperature sensor. */
   temperaturePath: string;
+  /**
+   * Room setpoint to show, and to switch on at, before any has been seen.
+   *
+   * The heating setpoint used to show a hard 0 whenever the heating was off,
+   * which on the GX reads as an empty control rather than "this is what On
+   * would give you" - and it overwrote whatever initial value the virtual
+   * switch was configured with. Now the control always shows the temperature
+   * that switching on would use: the live one, else the last one seen, else
+   * this.
+   */
+  defaultTarget: number;
+  /** The same for the air conditioner, which had 22 hard-coded. */
+  defaultAcTarget: number;
 }
 
 export interface VictronMemory {
@@ -213,7 +226,10 @@ export function toDbus(
       stepped(control.heating.on, HEATING_LEVELS, m.heatingLevel);
       break;
     case 'heater-setpoint':
-      dimming(control.heating.on ? Math.round(control.heating.target ?? 0) : 0);
+      // Shown whether the heating is on or off: off, it is the temperature
+      // switching on would use. Dragging it below the panel's minimum is
+      // still how the slider itself turns the heating off.
+      dimming(Math.round(control.heating.target ?? m.roomTarget ?? options.defaultTarget));
       measurement(control.heating.current);
       break;
     case 'water-mode':
@@ -233,7 +249,7 @@ export function toDbus(
       stepped(control.ac.on, AC_FANS, m.acFan);
       break;
     case 'ac-setpoint':
-      dimming(Math.round(control.ac.target ?? m.acTarget ?? 22));
+      dimming(Math.round(control.ac.target ?? m.acTarget ?? options.defaultAcTarget));
       measurement(control.ac.current);
       break;
     case 'temp-room':
@@ -255,6 +271,7 @@ export function fromDbus(
   msg: VictronMessage,
   control: TrumaControl,
   memory: VictronMemory,
+  options: VictronOptions,
 ): { intent: Intent | null; memory: VictronMemory; note?: string } {
   const m = learn(control, memory);
   const path = String(msg.source_path);
@@ -265,10 +282,13 @@ export function fromDbus(
   const index = Math.round(value);
   /** The level behind a tapped segment, or null for a number the switch has no segment for. */
   const level = <T>(levels: readonly T[]): T | null => levels[index - 1] ?? null;
+  // Switching on always names a temperature - the last one seen, or the
+  // configured default - so that what the GX shows on the setpoint control is
+  // what flipping the switch actually asks for.
   const heatingOn = (mode?: Exclude<HeatingModeLabel, 'off'>): Intent => ({
     heating: {
       ...(mode ? { mode } : { on: true }),
-      ...(m.roomTarget === null ? {} : { target: m.roomTarget }),
+      target: m.roomTarget ?? options.defaultTarget,
     },
   });
 
@@ -303,7 +323,13 @@ export function fromDbus(
     }
     case 'ac-switch':
       if (!isState) return { intent: null, memory: m };
-      return { intent: { ac: { on: index !== 0 } }, memory: m };
+      return {
+        intent:
+          index === 0
+            ? { ac: { on: false } }
+            : { ac: { on: true, target: m.acTarget ?? options.defaultAcTarget } },
+        memory: m,
+      };
     case 'ac-mode': {
       if (isState) {
         return {
@@ -368,7 +394,7 @@ export function victronMapping(
   return {
     ready: (control) => victronReady(role, control),
     toOut: (control, memory) => toDbus(role, control, memory, options),
-    fromIn: (msg, control, memory) => fromDbus(role, msg, control, memory),
+    fromIn: (msg, control, memory) => fromDbus(role, msg, control, memory, options),
     // A change we made comes back without the leading slash we never sent.
     echo: (msg, lastOut) =>
       sameAsLastOut({ [String(msg.source_path).replace(/^\//, '')]: msg.payload }, lastOut),

@@ -38,6 +38,8 @@ export interface TrumaVictronDef extends NodeDef {
   role?: string;
   output?: string;
   temperaturePath?: string;
+  defaultTarget?: string | number;
+  defaultAcTarget?: string | number;
   revertAfterMs?: string | number;
   tickMs?: string | number;
 }
@@ -46,6 +48,8 @@ export interface TrumaVictronSettings {
   role: VictronRole | undefined;
   output: string;
   temperaturePath: string;
+  defaultTarget: number;
+  defaultAcTarget: number;
   revertAfterMs: number;
   tickMs: number;
 }
@@ -63,6 +67,8 @@ export function readVictronSettings(def: TrumaVictronDef): TrumaVictronSettings 
     role: isVictronRole(def.role) ? def.role : undefined,
     output: (def.output ?? '').trim() || 'output_1',
     temperaturePath: (def.temperaturePath ?? '').trim().replace(/^\//, '') || 'Temperature',
+    defaultTarget: Math.min(30, Math.max(5, num(def.defaultTarget, 18))),
+    defaultAcTarget: Math.min(30, Math.max(16, num(def.defaultAcTarget, 22))),
     revertAfterMs: Math.max(1000, num(def.revertAfterMs, REVERT_AFTER_MS)),
     tickMs: Math.max(10, num(def.tickMs, TICK_MS)),
   };
@@ -85,7 +91,7 @@ export function describeOut(role: VictronRole, out: OutValues | null): string {
     return value('/State') ? segment : `off (${segment})`;
   }
   const setpoint = value('/Dimming');
-  return `${role === 'heater-setpoint' && setpoint === 0 ? 'off' : `${setpoint}°C`}${shown}`;
+  return `${setpoint}°C${shown}`;
 }
 
 export function registerTrumaVictron(RED: NodeAPI): void {
@@ -103,6 +109,8 @@ export function registerTrumaVictron(RED: NodeAPI): void {
     const mapping = victronMapping(role, {
       output: settings.output,
       temperaturePath: settings.temperaturePath,
+      defaultTarget: settings.defaultTarget,
+      defaultAcTarget: settings.defaultAcTarget,
     });
     let state: AdapterState<VictronMemory> = initialState(initialMemory());
     let note: string | undefined;

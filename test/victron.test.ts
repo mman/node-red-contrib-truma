@@ -15,7 +15,12 @@ import { projectIntent, type TrumaControl } from '../src/truma/control.js';
 import type { Intent } from '../src/truma/intent.js';
 import { controlSteps, finalControl } from './control-fixtures.js';
 
-const options = { output: 'output_1', temperaturePath: 'Temperature' };
+const options = {
+  output: 'output_1',
+  temperaturePath: 'Temperature',
+  defaultTarget: 18,
+  defaultAcTarget: 22,
+};
 const P = 'SwitchableOutput/output_1/';
 const S = `${P}State`;
 const D = `${P}Dimming`;
@@ -33,7 +38,7 @@ const ask = (
   payload: unknown,
   control: TrumaControl,
   memory = initialMemory(),
-) => fromDbus(role, { source_path: `/${P}${path}`, payload }, control, memory);
+) => fromDbus(role, { source_path: `/${P}${path}`, payload }, control, memory, options);
 
 describe('the Victron layout', () => {
   it('describes a creatable node for every role', () => {
@@ -84,15 +89,22 @@ describe('heater controls', () => {
     expect(out('heater-mode', heating)).toEqual({ [S]: 1, [D]: 2 });
     const m = toDbus('heater-mode', heating, initialMemory(), options).memory;
     expect(out('heater-mode', idle, m)).toEqual({ [S]: 0, [D]: 2 });
+    // Off, the setpoint shows what switching on would use rather than zero:
+    // nothing has been seen, so the configured default.
     expect(out('heater-setpoint', idle)).toEqual({
-      [D]: 0,
+      [D]: options.defaultTarget,
       [`${P}Measurement`]: idle.heating.current,
     });
     expect(out('heater-setpoint', heating)[D]).toBe(21);
+    // Once a target has been seen, that is what it goes back to showing.
+    const seen = toDbus('heater-setpoint', heating, initialMemory(), options).memory;
+    expect(out('heater-setpoint', idle, seen)[D]).toBe(21);
   });
 
-  it('switch on at the last setpoint, and off', () => {
-    expect(ask('heater-switch', 'State', 1, idle).intent).toEqual({ heating: { on: true } });
+  it('switch on at the last setpoint, or the default, and off', () => {
+    expect(ask('heater-switch', 'State', 1, idle).intent).toEqual({
+      heating: { on: true, target: options.defaultTarget },
+    });
     const m = toDbus('heater-switch', heating, initialMemory(), options).memory;
     expect(ask('heater-switch', 'State', 1, idle, m).intent).toEqual({
       heating: { on: true, target: 21 },
@@ -105,7 +117,9 @@ describe('heater controls', () => {
     expect(ask('heater-mode', 'Dimming', 3, heating).intent).toEqual({
       heating: { mode: 'boost', target: 21 },
     });
-    expect(ask('heater-mode', 'Dimming', 1, idle).intent).toEqual({ heating: { mode: 'eco' } });
+    expect(ask('heater-mode', 'Dimming', 1, idle).intent).toEqual({
+      heating: { mode: 'eco', target: options.defaultTarget },
+    });
     expect(ask('heater-mode', 'Dimming', 9, idle)).toMatchObject({
       intent: null,
       note: 'no segment 9',
@@ -189,7 +203,9 @@ describe('air conditioner controls', () => {
   });
 
   it('switch, choose a mode, a fan and a setpoint', () => {
-    expect(ask('ac-switch', 'State', 1, idle).intent).toEqual({ ac: { on: true } });
+    expect(ask('ac-switch', 'State', 1, idle).intent).toEqual({
+      ac: { on: true, target: options.defaultAcTarget },
+    });
     expect(ask('ac-switch', 'State', 0, cooling).intent).toEqual({ ac: { on: false } });
     expect(ask('ac-mode', 'State', 0, cooling).intent).toEqual({ ac: { on: false } });
     expect(ask('ac-mode', 'State', 1, idle).intent).toEqual({ ac: { mode: 'auto', fan: 'low' } });
@@ -224,6 +240,63 @@ describe('temperature sensors', () => {
   });
 });
 
+describe('the setpoint defaults', () => {
+  const opts = { ...options, defaultTarget: 20, defaultAcTarget: 25 };
+  const at = (role: VictronRole, control: TrumaControl, memory = initialMemory()) =>
+    toDbus(role, control, memory, opts).out[`${P}Dimming`];
+  // The two appliances differ in a way that decides how much the defaults
+  // matter. The Combi zeroes its room setpoint when the heating is off, so
+  // control.heating.target is null and the default is what shows. The Aventa
+  // keeps reporting its own setpoint on frame 0x17 whether it is running or
+  // not, so control.ac.target is almost always a real number and the AC
+  // default is only ever a cold-start fallback.
+  const acUnknown: TrumaControl = { ...idle, ac: { ...idle.ac, target: null } };
+
+  it('show the heating default while the heating is off, because the Combi reports none', () => {
+    expect(idle.heating.target).toBeNull();
+    expect(at('heater-setpoint', idle)).toBe(20);
+  });
+
+  it('show the air conditioner’s own setpoint even when it is off, so the default rarely shows', () => {
+    expect(idle.ac.target).toBe(22);
+    expect(at('ac-setpoint', idle)).toBe(22);
+    // Only with nothing reported at all does the default appear.
+    expect(at('ac-setpoint', acUnknown)).toBe(25);
+  });
+
+  it('prefer the live value, then the remembered one, then the default', () => {
+    expect(at('heater-setpoint', heating)).toBe(21);
+    const seen = toDbus('heater-setpoint', heating, initialMemory(), opts).memory;
+    expect(at('heater-setpoint', idle, seen)).toBe(21);
+  });
+
+  it('switch on at whatever the control is showing, so the two agree', () => {
+    const fromGx = (role: VictronRole, control: TrumaControl) =>
+      fromDbus(role, { source_path: `/${P}State`, payload: 1 }, control, initialMemory(), opts)
+        .intent;
+    expect(fromGx('heater-switch', idle)).toEqual({ heating: { on: true, target: 20 } });
+    expect(fromGx('ac-switch', idle)).toEqual({ ac: { on: true, target: 22 } });
+    expect(fromGx('ac-switch', acUnknown)).toEqual({ ac: { on: true, target: 25 } });
+  });
+
+  it('switch off when the slider goes below the panel minimum, then show a temperature again', () => {
+    const r = fromDbus(
+      'heater-setpoint',
+      { source_path: `/${P}Dimming`, payload: 0 },
+      heating,
+      initialMemory(),
+      opts,
+    );
+    expect(r.intent).toEqual({ heating: { on: false } });
+    // Not zero: the on/off toggle reports the state, this reports the degrees.
+    expect(
+      toDbus('heater-setpoint', projectIntent(heating, r.intent!), r.memory, opts).out[
+        `${P}Dimming`
+      ],
+    ).toBe(21);
+  });
+});
+
 describe('round trips', () => {
   const cases: [VictronRole, string, number, TrumaControl][] = [
     ['heater-switch', 'State', 1, idle],
@@ -232,7 +305,6 @@ describe('round trips', () => {
     ['heater-mode', 'Dimming', 1, idle],
     ['heater-mode', 'State', 0, heating],
     ['heater-setpoint', 'Dimming', 19, idle],
-    ['heater-setpoint', 'Dimming', 0, heating],
     ['water-mode', 'Dimming', 1, idle],
     ['water-mode', 'State', 0, water],
     ['ac-switch', 'State', 0, cooling],

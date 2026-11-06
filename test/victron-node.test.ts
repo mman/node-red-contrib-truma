@@ -67,8 +67,9 @@ describe('truma-victron node', () => {
     const gx = received(helper.getNode('gx'));
     a.receive(state(idle));
     await waitFor(() => gx[0]);
+    // The default, not zero: off, the control shows what On would give.
     expect(gx[0]!.payload).toEqual({
-      [`${P}Dimming`]: 0,
+      [`${P}Dimming`]: 18,
       [`${P}Measurement`]: idle.heating.current,
     });
     a.receive(state(idle));
@@ -156,8 +157,8 @@ describe('describeOut', () => {
     expect(describeOut('heater-switch', { [`${P}State`]: 1 })).toBe('on');
     expect(describeOut('heater-mode', { [`${P}State`]: 1, [`${P}Dimming`]: 3 })).toBe('Boost');
     expect(describeOut('heater-mode', { [`${P}State`]: 0, [`${P}Dimming`]: 1 })).toBe('off (Eco)');
-    expect(describeOut('heater-setpoint', { [`${P}Dimming`]: 0, [`${P}Measurement`]: 19.4 })).toBe(
-      'off · 19.4°C',
+    expect(describeOut('heater-setpoint', { [`${P}Dimming`]: 20, [`${P}Measurement`]: 19.4 })).toBe(
+      '20°C · 19.4°C',
     );
     expect(describeOut('ac-setpoint', { [`${P}Dimming`]: 22, [`${P}Measurement`]: 24 })).toBe(
       '22°C · 24°C',

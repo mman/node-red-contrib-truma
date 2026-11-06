@@ -7,6 +7,8 @@
       role: { value: 'heater-switch', required: true },
       output: { value: 'output_1' },
       temperaturePath: { value: 'Temperature' },
+      defaultTarget: { value: 18, validate: RED.validators.number() },
+      defaultAcTarget: { value: 22, validate: RED.validators.number() },
       revertAfterMs: { value: 240000, validate: RED.validators.number() },
     },
     inputs: 1,
@@ -96,6 +98,20 @@
     <span style="margin-left: 8px; color: #888">on the virtual temperature sensor</span>
   </div>
   <div class="form-row">
+    <label for="node-input-defaultTarget"
+      ><i class="fa fa-thermometer-half"></i> Heating default</label
+    >
+    <input type="text" id="node-input-defaultTarget" style="width: 60px" />
+    <span style="margin-left: 8px; color: #888"
+      >°C to show, and to switch on at, before any has been seen</span
+    >
+  </div>
+  <div class="form-row">
+    <label for="node-input-defaultAcTarget"><i class="fa fa-snowflake-o"></i> AC default</label>
+    <input type="text" id="node-input-defaultAcTarget" style="width: 60px" />
+    <span style="margin-left: 8px; color: #888">the same for the air conditioner</span>
+  </div>
+  <div class="form-row">
     <label for="node-input-revertAfterMs"><i class="fa fa-undo"></i> Revert after</label>
     <input type="text" id="node-input-revertAfterMs" style="width: 90px" />
     <span style="margin-left: 8px; color: #888"
@@ -127,18 +143,25 @@
   </p>
   <dl class="message-properties">
     <dt>heater-switch <span class="property-type">Toggle</span></dt>
-    <dd>Heating on or off. On returns to the last setpoint.</dd>
+    <dd>
+      Heating on or off. On asks for whatever the setpoint control is showing - the last setpoint,
+      or the <b>Heating default</b> when none has been seen.
+    </dd>
     <dt>heater-mode <span class="property-type">Stepped: 1 Eco · 2 High · 3 Boost</span></dt>
     <dd>The heating level.</dd>
     <dt>heater-setpoint <span class="property-type">Temperature setpoint 0–30, step 1</span></dt>
     <dd>
-      The room setpoint; below 5 is off. Tick "include measurement" and the room temperature shows
-      on the control.
+      The room setpoint. Dragging it below 5 switches the heating off, but it never shows zero: off,
+      it shows what switching on would ask for, so the control and the switch agree. Tick "include
+      measurement" and the room temperature shows on the control.
     </dd>
     <dt>water-mode <span class="property-type">Stepped: 1 Eco · 2 Hot · 3 Boost</span></dt>
     <dd>The water level.</dd>
     <dt>ac-switch <span class="property-type">Toggle</span></dt>
-    <dd>Air conditioner on, in its last mode, or off.</dd>
+    <dd>
+      Air conditioner on, in its last mode and at its own setpoint, or off. The <b>AC default</b>
+      applies only before the Aventa has reported one, which it does whether running or not.
+    </dd>
     <dt>ac-mode <span class="property-type">Stepped: 1 Vent · 2 Cool · 3 Hot · 4 Auto</span></dt>
     <dd>The mode.</dd>
     <dt>ac-fan <span class="property-type">Stepped: 1 Low · 2 Mid · 3 High · 4 Night</span></dt>

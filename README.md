@@ -494,7 +494,7 @@ should you rebuild one.
 | ----------------- | ------------------------------------------ | ------------------------------------------------------------------------------ |
 | `heater-switch`   | Virtual Switch, toggle                     | Heating on (at the last setpoint) or off                                       |
 | `heater-mode`     | Virtual Switch, stepped, 3 steps           | off \| 1 Eco · 2 High · 3 Boost                                                |
-| `heater-setpoint` | Virtual Switch, temperature setpoint       | 0–30 °C, below 5 is off; shows the room temperature                            |
+| `heater-setpoint` | Virtual Switch, temperature setpoint       | 0–30 °C, dragging below 5 switches off; shows the room temperature             |
 | `water-mode`      | Virtual Switch, stepped, 3 steps           | off \| 1 Eco · 2 Hot · 3 Boost                                                 |
 | `ac-switch`       | Virtual Switch, toggle                     | Air conditioner on (in its last mode) or off                                   |
 | `ac-mode`         | Virtual Switch, stepped, 4 steps           | off \| 1 Vent · 2 Cool · 3 Hot · 4 Auto                                        |
@@ -503,6 +503,18 @@ should you rebuild one.
 | `temp-room`       | Virtual Device, temperature (Room)         | The room temperature                                                           |
 | `temp-water`      | Virtual Device, temperature (Water heater) | The boiler temperature                                                         |
 | `temp-ac`         | Virtual Device, temperature (Generic)      | The air conditioner's sensor                                                   |
+
+**The setpoint controls always show a temperature, never zero.** Off, they show what switching on
+would ask for: the live setpoint if there is one, else the last seen, else the adapter's
+**Heating default** / **AC default** setting. The on/off switch reports the state, so the setpoint
+is free to report degrees - and the two then agree, because flipping the switch on asks for
+exactly the temperature the control is showing.
+
+The two appliances differ in how often that default is reached. The Combi zeroes its room setpoint
+when the heating is off, so with the heating off there is nothing to show and the default is what
+appears. The Aventa keeps reporting its own setpoint on frame `0x17` whether it is running or not,
+so the AC control shows that and the AC default is only ever a cold-start fallback - to change
+where the air conditioner comes on, set it once and it stays.
 
 The box's auto fan is not on the fan switch: it is a code this node cannot ask for. Wire the
 virtual switch's outputs after the first - what somebody changed on the GX; the second carries
