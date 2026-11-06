@@ -476,6 +476,27 @@ service node as their parent service - the same arrangement as a door with a loc
 that came from the Home app or a hub are acted on (they carry `msg.hap.session`); the "accept
 unsessioned" option lets an inject node drive an adapter for testing.
 
+**Three "illegal value" warnings at every restart are expected, and harmless.** They look alarming:
+
+```
+[… @Hot Water@Target Temperature] characteristic was supplied illegal value: number 20 exceeded minimum of 40
+[… @Air Conditioner@Cooling Threshold Temperature] … number 10 exceeded minimum of 16
+[… @Air Conditioner@Heating Threshold Temperature] … number 0 exceeded minimum of 16
+```
+
+All three are HAP checking a characteristic's _existing default_ against the narrower range the
+properties above impose, and then clamping it to a legal one - 10 becomes 40, 10 becomes 16, 0
+becomes 16. A read straight afterwards is clean, so nothing is left in an invalid state and the
+accessory is published correct. The odd `20` is an artefact of the validator rounding to
+`minStep` before comparing against the minimum: 10 rounds to 20, and 20 is what the message
+reports. HAP classes these as `debug-message`, its mildest kind, but prints them at warning level
+because nothing is listening for the event.
+
+They cannot be configured away. `characteristicProperties` sets properties, not values, so there
+is no legal starting value to supply; and the narrowing that provokes them is what makes the
+appliance representable at all - HomeKit's own maximum for a target temperature is 38 °C, so the
+hot water dial has to declare 40-60 to offer 60 in the first place.
+
 Things to say to Siri once paired: "set the heating to 21 degrees", "turn the heating off",
 "set the hot water to 60", "turn on the air conditioner", "set the air conditioner fan to 50
 percent", "what is the water temperature".
