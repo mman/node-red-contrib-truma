@@ -34,6 +34,22 @@ export type AdapterInput<I> =
   | { kind: 'integration'; message: I; tMs: number }
   | { kind: 'tick'; tMs: number };
 
+/**
+ * How long a value we sent out is still recognised as our own when it comes
+ * back. The integration echoes what we write, and the echo can arrive after
+ * we have already sent something else: switching the heating on makes the
+ * node switch the air conditioner off, which moves several controls twice
+ * within a second. Comparing only against the newest value therefore reads a
+ * late echo as a person moving the control - and acting on it moves the
+ * control again, which echoes again. That loop, with the exclusivity flipping
+ * both appliances, is what sent thousands of commands at a real heater.
+ */
+export const ECHO_WINDOW_MS = 20_000;
+
+/** How many requests an adapter may make in {@link LOOP_WINDOW_MS} before it stops. */
+export const LOOP_LIMIT = 8;
+export const LOOP_WINDOW_MS = 10_000;
+
 export interface AdapterState<M> {
   /** The control view as the node last sent it. */
   control: TrumaControl | null;
@@ -49,6 +65,10 @@ export interface AdapterState<M> {
   memory: M;
   /** The values last sent out, so that only changes go out. */
   lastOut: OutValues | null;
+  /** Everything sent out lately, so a late echo is still recognised as ours. */
+  recentOut: { key: string; value: unknown; tMs: number }[];
+  /** When the last few requests were made, to catch a feedback loop. */
+  sentTMs: number[];
   /** Counts the intents sent, to recognise their verdicts. */
   seq: number;
 }
@@ -68,7 +88,16 @@ export interface AdapterMapping<I, M> {
     memory: M,
   ): { intent: Intent | null; memory: M; note?: string };
   /** True when the inbound message is our own output coming back. */
-  echo(message: I, lastOut: OutValues | null): boolean;
+  /**
+   * Whether this message is only the integration repeating what we sent.
+   * `recent` answers for anything sent within {@link ECHO_WINDOW_MS}, which
+   * is what a late echo needs; `lastOut` is the newest values alone.
+   */
+  echo(
+    message: I,
+    lastOut: OutValues | null,
+    recent: (key: string, value: unknown) => boolean,
+  ): boolean;
 }
 
 export interface StepResult<M> {
@@ -84,7 +113,7 @@ export interface StepResult<M> {
 }
 
 export function initialState<M>(memory: M): AdapterState<M> {
-  return { control: null, local: null, memory, lastOut: null, seq: 0 };
+  return { control: null, local: null, memory, lastOut: null, recentOut: [], sentTMs: [], seq: 0 };
 }
 
 /** The keys of `next` whose values differ from `prev`; null when none do. */
@@ -149,14 +178,32 @@ export function step<I, M>(
     if (!control || !mapping.ready(control)) return { ...none(state, note), intent, seq };
     const mapped = mapping.toOut(control, state.memory);
     const emit = changedValues(state.lastOut, mapped.out);
+    // Keep what goes out for a while: the echo may be late (ECHO_WINDOW_MS).
+    const recentOut = emit
+      ? [
+          ...state.recentOut.filter((e) => input.tMs - e.tMs < ECHO_WINDOW_MS),
+          ...Object.entries(emit).map(([key, value]) => ({ key, value, tMs: input.tMs })),
+        ]
+      : state.recentOut;
     return {
-      state: { ...state, memory: mapped.memory, lastOut: emit ? mapped.out : state.lastOut },
+      state: {
+        ...state,
+        memory: mapped.memory,
+        lastOut: emit ? mapped.out : state.lastOut,
+        recentOut,
+      },
       emit,
       intent,
       seq,
       note,
     };
   };
+
+  /** Whether we sent this value for this key recently enough to own the echo. */
+  const recent = (key: string, value: unknown): boolean =>
+    s.recentOut.some(
+      (e) => e.key === key && e.value === value && input.tMs - e.tMs < ECHO_WINDOW_MS,
+    );
 
   switch (input.kind) {
     case 'state': {
@@ -173,13 +220,23 @@ export function step<I, M>(
       if (!control || !mapping.ready(control)) {
         return none(s, 'ignored: no state from the heater yet');
       }
-      if (mapping.echo(input.message, s.lastOut)) return none(s);
+      if (mapping.echo(input.message, s.lastOut, recent)) return none(s);
       const read = mapping.fromIn(input.message, control, s.memory);
       const withMemory = { ...s, memory: read.memory };
       if (!read.intent) return refresh(withMemory, read.note ?? null);
+      // A loop breaker. Nothing a person does moves one control this often,
+      // and a heater takes tens of seconds per command, so this can only be
+      // the integration and this node talking to each other.
+      const sentTMs = [...s.sentTMs.filter((t) => input.tMs - t < LOOP_WINDOW_MS), input.tMs];
+      if (sentTMs.length > LOOP_LIMIT) {
+        return none(
+          { ...withMemory, sentTMs },
+          `ignored: ${sentTMs.length} changes in ${Math.round(LOOP_WINDOW_MS / 1000)}s - the control and this node are in a loop`,
+        );
+      }
       const seq = s.seq + 1;
       const local = { intent: read.intent, seq, sentTMs: input.tMs, memoryBefore: s.memory };
-      return refresh({ ...withMemory, local, seq }, read.note ?? null, read.intent, seq);
+      return refresh({ ...withMemory, local, seq, sentTMs }, read.note ?? null, read.intent, seq);
     }
 
     case 'verdict': {

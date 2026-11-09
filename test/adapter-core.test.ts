@@ -27,8 +27,10 @@ const mapping: AdapterMapping<In, Memory> = {
     msg.set === undefined
       ? { intent: null, memory: m, note: 'nothing asked' }
       : { intent: { heating: { target: msg.set } }, memory: m },
-  echo: (msg, lastOut) =>
-    msg.set === undefined ? false : sameAsLastOut({ value: msg.set }, lastOut),
+  echo: (msg, lastOut, recent) =>
+    msg.set === undefined
+      ? false
+      : sameAsLastOut({ value: msg.set }, lastOut) || recent('value', msg.set),
 };
 const opts = { revertAfterMs: 1000 };
 
@@ -191,6 +193,48 @@ describe('adapter core: a request from outside', () => {
     go({ kind: 'integration', message: { set: 21 }, tMs: 2001 });
     go({ kind: 'verdict', ok: true, detail: 'confirmed', mine: true, tMs: 2002 });
     expect(s.memory).toEqual({ want: 21 });
+  });
+
+  it('ignores a late echo of something it sent a moment ago', () => {
+    // What ran away at a real heater: switching one appliance on makes the
+    // node switch the other off, so a control moves twice within a second.
+    // The integration echoes the first value after the second has gone out;
+    // taken as a person's doing, acting on it moves the control again.
+    const { state, results } = run([
+      { kind: 'state', control: idle, tMs: 0 },
+      { kind: 'integration', message: { set: 19 }, tMs: 1 },
+      // 19 is shown at once, so the echo of 19 is recognised as ours...
+      { kind: 'integration', message: { set: 19 }, tMs: 2 },
+      // ...and so is the echo of 0, which we sent with the first state.
+      { kind: 'integration', message: { set: 0 }, tMs: 3 },
+    ]);
+    expect(results[2]!.intent).toBeNull();
+    expect(results[3]!.intent).toBeNull();
+    expect(state.seq).toBe(1);
+  });
+
+  it('stops when a control and this node talk only to each other', () => {
+    const inputs: Parameters<typeof step<In, Memory>>[1][] = [
+      { kind: 'state', control: idle, tMs: 0 },
+    ];
+    // Values nobody sent before, so none of them is an echo; a person cannot
+    // move one control this often, and a heater cannot keep up either.
+    for (let i = 0; i < 12; i++)
+      inputs.push({ kind: 'integration', message: { set: 10 + i }, tMs: 100 + i });
+    const { results } = run(inputs);
+    const sent = results.filter((r) => r.intent !== null);
+    expect(sent).toHaveLength(8);
+    const stopped = results[results.length - 1]!;
+    expect(stopped.intent).toBeNull();
+    expect(stopped.note).toContain('loop');
+    // It lets go again once the flood stops.
+    const after = step(
+      { ...results[results.length - 1]!.state },
+      { kind: 'integration', message: { set: 25 }, tMs: 100_000 },
+      mapping,
+      opts,
+    );
+    expect(after.intent).toEqual({ heating: { target: 25 } });
   });
 
   it('ignores verdicts on other people’s commands', () => {

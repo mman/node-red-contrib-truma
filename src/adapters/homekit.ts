@@ -438,6 +438,9 @@ export function homekitMapping(
     ready: (control) => homekitReady(role, control),
     toOut: (control, memory) => toCharacteristics(role, control, memory, options),
     fromIn: (chars, control, memory) => fromCharacteristics(role, chars, control, memory, options),
-    echo: (chars, lastOut) => sameAsLastOut(chars, lastOut),
+    echo: (chars, lastOut, recent) =>
+      sameAsLastOut(chars, lastOut) ||
+      (Object.keys(chars).length > 0 &&
+        Object.entries(chars).every(([key, value]) => recent(key, value))),
   };
 }

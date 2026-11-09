@@ -420,7 +420,11 @@ describe('messages from the GX', () => {
     expect(isFromVictron({ payload: 1, topic: 'x' })).toBe(false);
     const mapping = victronMapping('heater-switch', options);
     const lastOut = { [S]: 1 };
-    expect(mapping.echo({ source_path: `/${S}`, payload: 1 }, lastOut)).toBe(true);
-    expect(mapping.echo({ source_path: `/${S}`, payload: 0 }, lastOut)).toBe(false);
+    const none = () => false;
+    expect(mapping.echo({ source_path: `/${S}`, payload: 1 }, lastOut, none)).toBe(true);
+    expect(mapping.echo({ source_path: `/${S}`, payload: 0 }, lastOut, none)).toBe(false);
+    // A late echo: not the newest value any more, but one we sent lately.
+    const sentLately = (key: string, value: unknown) => key === S && value === 0;
+    expect(mapping.echo({ source_path: `/${S}`, payload: 0 }, lastOut, sentLately)).toBe(true);
   });
 });

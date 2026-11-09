@@ -491,6 +491,14 @@ parent role's service node as their parent service - the same arrangement as a d
 that came from the Home app or a hub are acted on (they carry `msg.hap.session`); the "accept
 unsessioned" option lets an inject node drive an adapter for testing.
 
+Both adapters recognise a value coming back from the other side as their own for twenty seconds
+after they sent it, not merely while it is still the newest. Switching one appliance on makes the
+node switch the other off, which moves several controls twice within a second, and the echo of the
+first value arrives after the second has gone out; taken for a person's doing, acting on it moves
+the control again. That loop once sent thousands of commands at a real heater. A second guard sits
+behind it: an adapter asked to change more than eight times in ten seconds stops and warns, since
+no hand moves a control that fast and no heater could keep up.
+
 Each `truma homekit` node holds what it sends for a tenth of a second and lets only the last value
 per characteristic through. HAP-NodeJS batches its notifications over about a quarter of a second
 and does not collapse two values for one characteristic, and the Home app keeps the first of them;

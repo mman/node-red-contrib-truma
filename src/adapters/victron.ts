@@ -445,8 +445,11 @@ export function victronMapping(
     ready: (control) => victronReady(role, control),
     toOut: (control, memory) => toDbus(role, control, memory, options),
     fromIn: (msg, control, memory) => fromDbus(role, msg, control, memory, options),
-    // A change we made comes back without the leading slash we never sent.
-    echo: (msg, lastOut) =>
-      sameAsLastOut({ [String(msg.source_path).replace(/^\//, '')]: msg.payload }, lastOut),
+    // A change we made comes back without the leading slash we never sent -
+    // and not always at once, so anything we sent lately counts as ours.
+    echo: (msg, lastOut, recent) => {
+      const key = String(msg.source_path).replace(/^\//, '');
+      return recent(key, msg.payload) || sameAsLastOut({ [key]: msg.payload }, lastOut);
+    },
   };
 }
