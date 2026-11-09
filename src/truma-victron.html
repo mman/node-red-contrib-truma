@@ -54,9 +54,14 @@
           } else {
             lines.push('Virtual Switch node, output type: ' + types[s.type]);
             if (s.steps) {
-              lines.push('Max steps: ' + s.steps.length + ' (the GX numbers the segments from 1)');
+              lines.push('Max steps: ' + s.steps.length);
               lines.push(
-                'Put the legend in its name: ' +
+                'Labels (JSON): ' +
+                  JSON.stringify(s.labels) +
+                  ' — the first names the off state, the rest the steps in order',
+              );
+              lines.push(
+                'For a GUI that numbers the segments instead, put the legend in its name: ' +
                   s.steps.map((label, i) => i + 1 + ' ' + label).join(' · '),
               );
               lines.push('Wire both its State and Value outputs into this node');
@@ -137,9 +142,12 @@
 
   <h3>Roles, and the Victron node each wants</h3>
   <p>
-    A stepped switch is an on/off with a row of segments beside it. The GX numbers the segments from
-    1 and shows no labels, so put the legend in the switch's name; off is the switch itself, and
-    tapping a segment while off switches on at that level.
+    A stepped switch is an on/off with a row of segments beside it; off is the switch itself, and
+    tapping a segment while off switches on at that level. Give it <b>Labels</b> as the editor shows
+    for the role: the first names the off state, the rest name the steps. A GUI that reads them
+    shows the names on the segments, and one that honours the off name makes the control a single
+    choice - the off button lit while off, a step lit while on. A GUI that knows neither numbers the
+    segments from 1, so the legend in the switch's name is still worth keeping.
   </p>
   <dl class="message-properties">
     <dt>heater-switch <span class="property-type">Toggle</span></dt>

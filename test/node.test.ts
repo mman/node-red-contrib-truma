@@ -524,15 +524,33 @@ describe('truma-inetbox node in dry-run and active modes', () => {
   };
   const repeat = (bytes: number[], n: number) => Array.from({ length: n }, () => bytes).flat();
 
-  it('refuses a command in passive mode with an error on the input', async () => {
+  it('refuses a command in passive mode with an error on the input and a verdict on output 3', async () => {
     usePorts({ bytes: displayFrames(), chunking: 8, intervalMs: 1 });
     await helper.load(registerTrumaInetbox, flow(fast));
     const n1 = helper.getNode('n1');
+    const commands = received(helper.getNode('commands'));
     const errors: string[] = [];
     n1.on('call:error', ((call: { args: unknown[] }) =>
       errors.push(String(call.args[0]))) as never);
-    n1.receive({ payload: { heating: { mode: 'eco' } } });
+    // Tagged the way an adapter tags its intents, so the verdict can be
+    // recognised as its own and the change it is showing taken back.
+    n1.receive({ payload: { heating: { mode: 'eco' } }, _trumaVictron: { node: 'v1', seq: 3 } });
     await waitFor(() => errors.find((e) => e.includes('passive mode')));
+    await waitFor(() => commands[0]);
+    expect(commands).toHaveLength(1);
+    expect(commands[0]).toMatchObject({
+      topic: 'truma/command',
+      _trumaVictron: { node: 'v1', seq: 3 },
+      payload: {
+        phase: 'rejected',
+        terminal: true,
+        ok: false,
+        counters: [],
+        requested: { heating: { mode: 'eco' } },
+        intent: { heating: { mode: 'eco' } },
+      },
+    });
+    expect(String((commands[0]!.payload as { detail: string }).detail)).toContain('passive mode');
   });
 
   it('runs an unconfirmed active node as dry-run, and says so', async () => {

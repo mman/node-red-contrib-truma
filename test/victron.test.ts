@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  OFF_LABEL,
   VICTRON_ROLES,
   VICTRON_SPECS,
   fromDbus,
@@ -9,8 +10,10 @@ import {
   toDbus,
   victronMapping,
   victronReady,
+  type VictronMessage,
   type VictronRole,
 } from '../src/adapters/victron.js';
+import { initialState, step, type AdapterInput } from '../src/adapters/core.js';
 import { projectIntent, type TrumaControl } from '../src/truma/control.js';
 import type { Intent } from '../src/truma/intent.js';
 import { controlSteps, finalControl } from './control-fixtures.js';
@@ -59,8 +62,19 @@ describe('the Victron layout', () => {
     expect(VICTRON_SPECS['ac-fan'].steps).toEqual(['Low', 'Mid', 'High', 'Night']);
     expect(VICTRON_SPECS['heater-setpoint']).toMatchObject({ min: 0, max: 30, step: 1 });
     expect(VICTRON_SPECS['ac-setpoint']).toMatchObject({ min: 16, max: 30, step: 1 });
-    // The GX numbers segments from 1 and shows no labels; the name carries them.
+    // /Dimming numbers segments from 1; a GUI without labels shows the numbers,
+    // so the name carries the legend...
     expect(stepLegend(['Eco', 'High', 'Boost'])).toBe('1 Eco · 2 High · 3 Boost');
+    // ...and the labels are indexed the same way, with the off state at 0 as
+    // a keyword the GUI translates.
+    expect(VICTRON_SPECS['heater-mode'].labels).toEqual([OFF_LABEL, 'Eco', 'High', 'Boost']);
+    expect(VICTRON_SPECS['ac-mode'].labels).toEqual([OFF_LABEL, 'Vent', 'Cool', 'Hot', 'Auto']);
+    expect(OFF_LABEL).toBe('/off');
+    for (const role of VICTRON_ROLES) {
+      const spec = VICTRON_SPECS[role];
+      if (spec.steps) expect(spec.labels, role).toEqual([OFF_LABEL, ...spec.steps]);
+      else expect(spec.labels, role).toBeUndefined();
+    }
   });
 
   it('sends only paths under the chosen output, or the temperature path', () => {
@@ -294,6 +308,75 @@ describe('the setpoint defaults', () => {
         `${P}Dimming`
       ],
     ).toBe(21);
+  });
+});
+
+/**
+ * The single-choice rendering of a stepped switch - the off state named in
+ * /Settings/Labels - writes two values for one tap: /Dimming with the step,
+ * then /State 1 if the output was off. Its off button writes /State 0 alone.
+ * These run the real adapter loop, not just the mapping, because the second
+ * write is swallowed by the loop's echo check rather than by the mapping.
+ */
+describe('a single-choice stepped control, through the adapter loop', () => {
+  const run = (role: VictronRole, inputs: AdapterInput<VictronMessage>[]) => {
+    const mapping = victronMapping(role, options);
+    let s = initialState(initialMemory());
+    return inputs.map((input) => {
+      const r = step(s, input, mapping, { revertAfterMs: 240_000 });
+      s = r.state;
+      return r;
+    });
+  };
+  const seen = (control: TrumaControl): AdapterInput<VictronMessage> => ({
+    kind: 'state',
+    control,
+    tMs: 0,
+  });
+  const gx = (path: string, payload: number, tMs: number): AdapterInput<VictronMessage> => ({
+    kind: 'integration',
+    message: { source_path: `/${P}${path}`, payload },
+    tMs,
+  });
+
+  it('turns a tapped step into one command: the Dimming acts, the State that follows is an echo', () => {
+    const r = run('ac-mode', [seen(idle), gx('Dimming', 2, 1), gx('State', 1, 2)]);
+    expect(r[1]!.intent).toEqual({ ac: { mode: 'cool', fan: 'low' } });
+    // Our own projection already shows the switch on, so the GUI's State 1
+    // is indistinguishable from the echo of what we sent, and is dropped.
+    expect(r[1]!.emit).toMatchObject({ [S]: 1, [D]: 2 });
+    expect(r[2]!.intent).toBeNull();
+    expect(r[2]!.note).toBeNull();
+    expect(r[2]!.emit).toBeNull();
+  });
+
+  it('does the same for the heating level and the hot water', () => {
+    const heat = run('heater-mode', [seen(idle), gx('Dimming', 3, 1), gx('State', 1, 2)]);
+    expect(heat[1]!.intent).toEqual({ heating: { mode: 'boost', target: options.defaultTarget } });
+    expect(heat[2]!.intent).toBeNull();
+    const water = run('water-mode', [seen(idle), gx('Dimming', 1, 1), gx('State', 1, 2)]);
+    expect(water[1]!.intent).toEqual({ water: { mode: 'eco' } });
+    expect(water[2]!.intent).toBeNull();
+  });
+
+  it('switches off from the off button, which writes State 0 alone', () => {
+    const r = run('ac-mode', [seen(cooling), gx('State', 0, 1)]);
+    expect(r[1]!.intent).toEqual({ ac: { on: false } });
+    expect(r[1]!.emit).toMatchObject({ [S]: 0 });
+  });
+
+  it('keeps the off state on the control while off, with the remembered step behind it', () => {
+    // While off the single-choice GUI lights its off button and no step; the
+    // Dimming we send is what a master-switch "on" will land on - Auto by
+    // default, as the examples say.
+    const r = run('ac-mode', [seen(idle)]);
+    expect(r[0]!.emit).toEqual({ [S]: 0, [D]: 4 });
+  });
+
+  it('is not fooled by the two writes arriving as separate ticks far apart', () => {
+    // Even a late State 1 is an echo as long as nothing else moved in between.
+    const r = run('ac-mode', [seen(idle), gx('Dimming', 3, 1), gx('State', 1, 5_000)]);
+    expect(r[2]!.intent).toBeNull();
   });
 });
 

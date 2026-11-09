@@ -76,7 +76,14 @@ export type CommandPhase =
   | 'unconfirmed'
   | 'stalled'
   | 'failed'
-  | 'cancelled';
+  | 'cancelled'
+  /**
+   * Refused by the node at its input - wrong mode, or no worker - so it
+   * never reached this state machine. Terminal from the first moment, which
+   * is what lets an adapter take its optimistic change back at once instead
+   * of waiting out its revert timer.
+   */
+  | 'rejected';
 
 export type SlaveNotice =
   | {

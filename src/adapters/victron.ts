@@ -63,8 +63,18 @@ export const TEMPERATURE_TYPE = { generic: 2, room: 3, waterHeater: 5 } as const
 export interface VictronSpec {
   node: 'virtual-switch' | 'virtual-temperature';
   type?: (typeof SWITCH_TYPE)[keyof typeof SWITCH_TYPE];
-  /** The segments of a stepped switch, first to last; the GX numbers them from 1. */
+  /** The segments of a stepped switch, first to last. `/Dimming` numbers them from 1. */
   steps?: readonly string[];
+  /**
+   * `/Settings/Labels` for a stepped switch: indexed by the `/Dimming` value,
+   * so `labels[1..n]` name the steps and `labels[0]` names the off state. A
+   * GUI that reads them shows the names on the segments; one that also honours
+   * the off name renders the control as a single choice - the off button
+   * highlighted while off, the steps only while on, a tapped step switching on.
+   * A GUI that knows neither numbers the segments, which is why the legend
+   * also goes in the switch's name. Harmless to set everywhere.
+   */
+  labels?: readonly string[];
   min?: number;
   max?: number;
   step?: number;
@@ -82,13 +92,29 @@ const AC_MODE_LEVELS: readonly Exclude<AcModeLabel, 'off'>[] = ['vent', 'cool', 
 const AC_FANS: readonly AcFanLabel[] = ['low', 'mid', 'high', 'night'];
 const cap = (s: string) => s[0]!.toUpperCase() + s.slice(1);
 
+/**
+ * The off-state label. A "/keyword" is translated by the GUI into the user's
+ * language (`/off`, `/on`, `/low`, `/high` are among those it knows); a plain
+ * word would show as written. The step names stay plain words - the GUI has
+ * no keywords for eco, boost, vent or night.
+ */
+export const OFF_LABEL = '/off';
+
+/** `/Settings/Labels` for a stepped switch with these steps. */
+export function steppedLabels(steps: readonly string[]): string[] {
+  return [OFF_LABEL, ...steps];
+}
+
+const stepped = (steps: readonly string[]): VictronSpec => ({
+  node: 'virtual-switch',
+  type: SWITCH_TYPE.stepped,
+  steps,
+  labels: steppedLabels(steps),
+});
+
 export const VICTRON_SPECS: Readonly<Record<VictronRole, VictronSpec>> = {
   'heater-switch': { node: 'virtual-switch', type: SWITCH_TYPE.toggle },
-  'heater-mode': {
-    node: 'virtual-switch',
-    type: SWITCH_TYPE.stepped,
-    steps: HEATING_LEVELS.map(cap),
-  },
+  'heater-mode': stepped(HEATING_LEVELS.map(cap)),
   'heater-setpoint': {
     node: 'virtual-switch',
     type: SWITCH_TYPE.temperatureSetpoint,
@@ -97,10 +123,10 @@ export const VICTRON_SPECS: Readonly<Record<VictronRole, VictronSpec>> = {
     step: 1,
     measurement: true,
   },
-  'water-mode': { node: 'virtual-switch', type: SWITCH_TYPE.stepped, steps: WATER_LEVELS.map(cap) },
+  'water-mode': stepped(WATER_LEVELS.map(cap)),
   'ac-switch': { node: 'virtual-switch', type: SWITCH_TYPE.toggle },
-  'ac-mode': { node: 'virtual-switch', type: SWITCH_TYPE.stepped, steps: AC_MODE_LEVELS.map(cap) },
-  'ac-fan': { node: 'virtual-switch', type: SWITCH_TYPE.stepped, steps: AC_FANS.map(cap) },
+  'ac-mode': stepped(AC_MODE_LEVELS.map(cap)),
+  'ac-fan': stepped(AC_FANS.map(cap)),
   'ac-setpoint': {
     node: 'virtual-switch',
     type: SWITCH_TYPE.temperatureSetpoint,
@@ -114,7 +140,10 @@ export const VICTRON_SPECS: Readonly<Record<VictronRole, VictronSpec>> = {
   'temp-ac': { node: 'virtual-temperature', temperatureType: TEMPERATURE_TYPE.generic },
 };
 
-/** The legend for a stepped switch's name, e.g. "1 Eco · 2 High · 3 Boost". */
+/**
+ * The legend for a stepped switch's name, e.g. "1 Eco · 2 High · 3 Boost", for
+ * GUIs that number the segments rather than reading `/Settings/Labels`.
+ */
 export function stepLegend(steps: readonly string[]): string {
   return steps.map((s, i) => `${i + 1} ${s}`).join(' · ');
 }
@@ -282,6 +311,13 @@ export function fromDbus(
   const index = Math.round(value);
   /** The level behind a tapped segment, or null for a number the switch has no segment for. */
   const level = <T>(levels: readonly T[]): T | null => levels[index - 1] ?? null;
+  // On a stepped switch `/Dimming` is 1-based whatever the GUI looks like. A
+  // GUI that renders it as a single choice (off named in /Settings/Labels)
+  // writes a tapped step as `/Dimming` and then `/State` 1; the Dimming is
+  // acted on here, and by the time the State arrives the projection has
+  // already put State 1 into what we last sent, so it reads as our own echo
+  // and is dropped - one tap, one command. Its off button writes `/State` 0
+  // alone, which is the same off as the legacy toggle's.
   // Switching on always names a temperature - the last one seen, or the
   // configured default - so that what the GX shows on the setpoint control is
   // what flipping the switch actually asks for.

@@ -290,9 +290,10 @@
           <code>terminal</code> and <code>ok</code> (true only for confirmed; null until a verdict).
           Phases run planned → uploading → awaiting-ack → acked → <b>confirmed</b> when the CP Plus
           reports the values that were sent; or <code>rejected-by-panel</code>,
-          <code>unconfirmed</code>, <code>stalled</code>, <code>failed</code> or
-          <code>cancelled</code>. The message carries the properties of the input message that
-          asked, so a flow can correlate them.
+          <code>unconfirmed</code>, <code>stalled</code>, <code>failed</code>,
+          <code>cancelled</code>, or <code>rejected</code> - refused at the input, in passive or
+          dry-run mode or with no worker, and never sent. The message carries the properties of the
+          input message that asked, so a flow can correlate them.
         </dd>
       </dl>
     </li>

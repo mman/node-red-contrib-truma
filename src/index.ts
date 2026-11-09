@@ -231,6 +231,7 @@ const TERMINAL_PHASES: readonly CommandPhase[] = [
   'rejected-by-panel',
   'unconfirmed',
   'cancelled',
+  'rejected',
 ];
 
 type Fill = 'red' | 'green' | 'yellow' | 'blue' | 'grey';
@@ -713,20 +714,44 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
           done();
           return;
         case 'command': {
+          commandSeq += 1;
+          const id = `${(msg as { _msgid?: string })._msgid ?? 'cmd'}-${commandSeq}`;
+          // A command refused here is still a command with a verdict. The
+          // error on the input is for the flow; the terminal message on
+          // output 3 is for whoever sent it - an adapter has already shown
+          // the change on its switch or tile, and without this it would hold
+          // that until its revert timer ran out, four minutes later.
+          const refuse = (detail: string) => {
+            send([
+              null,
+              null,
+              {
+                ...msg,
+                topic: 'truma/command',
+                payload: {
+                  id,
+                  phase: 'rejected',
+                  detail,
+                  counters: [],
+                  requested: msg.payload,
+                  intent: request.intent,
+                  terminal: true,
+                  ok: false,
+                },
+              },
+            ]);
+            done(new Error(detail));
+          };
           if (settings.effectiveMode !== 'active') {
-            done(
-              new Error(
-                `this node is in ${settings.effectiveMode} mode and cannot change settings; set the mode to active`,
-              ),
+            refuse(
+              `this node is in ${settings.effectiveMode} mode and cannot change settings; set the mode to active`,
             );
             return;
           }
           if (!client) {
-            done(new Error('the worker is not running'));
+            refuse('the worker is not running');
             return;
           }
-          commandSeq += 1;
-          const id = `${(msg as { _msgid?: string })._msgid ?? 'cmd'}-${commandSeq}`;
           const input = toCommandInput(request.intent, currentModes());
           commandOrigins.set(id, {
             msg,

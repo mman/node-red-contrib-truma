@@ -145,8 +145,10 @@ describe('examples/victron.json', () => {
         expect(target.type, role).toBe('victron-virtual-switch');
         expect(target.switch_1_type, role).toBe(spec.type);
         if (spec.steps) {
-          // A stepped switch: as many segments as levels, and the legend in the name.
+          // A stepped switch: as many segments as levels, the labels the spec
+          // names (off first), and the legend in the name for GUIs without labels.
           expect(target.switch_1_max, role).toBe(spec.steps.length);
+          expect(JSON.parse(String(target.switch_1_label)), role).toEqual(spec.labels);
           expect(String(target.switch_1_customname), role).toContain(stepLegend(spec.steps));
           expect(target.outputs, role).toBe(3);
           // The on/off comes out of the second output, the segment of the third.

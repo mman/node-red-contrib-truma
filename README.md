@@ -271,7 +271,10 @@ refused on the input with a reason, and never reaches the bus.
    appliance switching off, listed in `applied`), `terminal`, and `ok` - true only for confirmed,
    null until there is a verdict - on a message that carries the properties of the message that
    asked. Phases run `planned` → `uploading` → `awaiting-ack` → `acked` → **`confirmed`**, or end
-   in `rejected-by-panel`, `unconfirmed`, `stalled`, `failed` or `cancelled`.
+   in `rejected-by-panel`, `unconfirmed`, `stalled`, `failed` or `cancelled`. A command the node
+   refuses at its input - in passive or dry-run mode, or with no worker - ends in `rejected` at
+   once, alongside the error on the input, so an adapter that has already shown the change can
+   take it straight back.
 
 ### Status
 
@@ -506,10 +509,15 @@ percent", "what is the water temperature".
 `examples/victron.json` puts eight controls in the GX switch pane, grouped under "Truma", and
 three temperature sensors VRM can graph. The levels are **stepped switches** - an on/off with a
 row of segments beside it - so off is the switch itself and the segments are the levels, and
-tapping a segment while off switches on at that level. The GX numbers the segments from 1 and
-shows no labels, so each switch's name carries its legend. The virtual switch and virtual device
-nodes come typed and named; each `truma victron` node's editor shows what its partner must be,
-should you rebuild one.
+tapping a segment while off switches on at that level. Each comes with **Labels**
+(`/Settings/Labels`, indexed like `/Dimming`: the first names the off state, the rest the steps),
+and with the legend in its name as well. Which of the two you see depends on the GUI: a GX that
+reads the labels shows names on the segments, and one that also honours the off name renders the
+control as a single choice - the off button lit while off, a step lit while on, a tapped step
+switching on; a GX that knows neither numbers the segments from 1, and the name is the legend.
+Both land in the same adapter unchanged, because `/Dimming` is 1-based either way. The virtual
+switch and virtual device nodes come typed, named and labelled; each `truma victron` node's editor
+shows what its partner must be, should you rebuild one.
 
 | Role              | Victron node                               | What it is                                                                     |
 | ----------------- | ------------------------------------------ | ------------------------------------------------------------------------------ |
