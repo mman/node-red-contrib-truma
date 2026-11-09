@@ -125,7 +125,7 @@ export const VICTRON_SPECS: Readonly<Record<VictronRole, VictronSpec>> = {
   'heater-setpoint': {
     node: 'virtual-switch',
     type: SWITCH_TYPE.temperatureSetpoint,
-    min: 0,
+    min: 5,
     max: 30,
     step: 1,
     measurement: true,
@@ -263,8 +263,7 @@ export function toDbus(
       break;
     case 'heater-setpoint':
       // Shown whether the heating is on or off: off, it is the temperature
-      // switching on would use. Dragging it below the panel's minimum is
-      // still how the slider itself turns the heating off.
+      // switching on would use.
       dimming(Math.round(control.heating.target ?? m.roomTarget ?? options.defaultTarget));
       measurement(control.heating.current);
       break;
@@ -350,11 +349,13 @@ export function fromDbus(
       m.heatingLevel = mode;
       return { intent: heatingOn(mode), memory: m };
     }
+    // The temperature sliders never switch anything on or off: that is the
+    // level control's job. Off, a slider sets what switching on will ask for;
+    // on, it changes the setpoint.
     case 'heater-setpoint':
       if (!isDimming) return { intent: null, memory: m };
-      // The slider runs from 0: anything below the panel's minimum is off.
-      if (index < 5) return { intent: { heating: { on: false } }, memory: m };
       m.roomTarget = index;
+      if (!control.heating.on) return { intent: null, memory: m, note: `remembered ${index} °C` };
       return { intent: { heating: { target: index } }, memory: m };
     case 'water-mode': {
       if (isState)

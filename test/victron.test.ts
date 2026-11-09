@@ -60,7 +60,7 @@ describe('the Victron layout', () => {
     expect(VICTRON_SPECS['ac-mode'].steps).toEqual(['Vent', 'Cool', 'Hot', 'Auto']);
     // No "Auto" fan: the real box's auto fan cannot be asked for.
     expect(VICTRON_SPECS['ac-fan'].steps).toEqual(['Low', 'Mid', 'High', 'Night']);
-    expect(VICTRON_SPECS['heater-setpoint']).toMatchObject({ min: 0, max: 30, step: 1 });
+    expect(VICTRON_SPECS['heater-setpoint']).toMatchObject({ min: 5, max: 30, step: 1 });
     expect(VICTRON_SPECS['ac-setpoint']).toMatchObject({ min: 16, max: 30, step: 1 });
     // /Dimming numbers segments from 1; a GUI without labels shows the numbers,
     // so the name carries the legend...
@@ -146,14 +146,16 @@ describe('heater controls', () => {
     });
   });
 
-  it('treat the bottom of the slider as off, and the rest as a target', () => {
-    expect(ask('heater-setpoint', 'Dimming', 0, heating).intent).toEqual({
-      heating: { on: false },
+  it('change the setpoint of a running heater, and only remember it for one that is off', () => {
+    // The slider never switches anything: off, it sets what the level
+    // control will switch on at, and shows it.
+    const r = ask('heater-setpoint', 'Dimming', 19, idle);
+    expect(r.intent).toBeNull();
+    expect(r.note).toContain('19');
+    expect(out('heater-setpoint', idle, r.memory)[D]).toBe(19);
+    expect(ask('heater-mode', 'Dimming', 1, idle, r.memory).intent).toEqual({
+      heating: { mode: 'eco', target: 19 },
     });
-    expect(ask('heater-setpoint', 'Dimming', 4, heating).intent).toEqual({
-      heating: { on: false },
-    });
-    expect(ask('heater-setpoint', 'Dimming', 19, idle).intent).toEqual({ heating: { target: 19 } });
     expect(ask('heater-setpoint', 'Dimming', 22.6, heating).intent).toEqual({
       heating: { target: 23 },
     });
@@ -298,21 +300,9 @@ describe('the setpoint defaults', () => {
     expect(fromGx('ac-switch', acUnknown)).toEqual({ ac: { on: true, target: 25 } });
   });
 
-  it('switch off when the slider goes below the panel minimum, then show a temperature again', () => {
-    const r = fromDbus(
-      'heater-setpoint',
-      { source_path: `/${P}Dimming`, payload: 0 },
-      heating,
-      initialMemory(),
-      opts,
-    );
-    expect(r.intent).toEqual({ heating: { on: false } });
-    // Not zero: the on/off toggle reports the state, this reports the degrees.
-    expect(
-      toDbus('heater-setpoint', projectIntent(heating, r.intent!), r.memory, opts).out[
-        `${P}Dimming`
-      ],
-    ).toBe(21);
+  it('start the slider at the panel minimum, so there is no "below it is off"', () => {
+    expect(VICTRON_SPECS['heater-setpoint'].min).toBe(5);
+    expect(VICTRON_SPECS['ac-setpoint'].min).toBe(16);
   });
 });
 
@@ -392,7 +382,7 @@ describe('round trips', () => {
     ['heater-mode', 'Dimming', 3, heating],
     ['heater-mode', 'Dimming', 1, idle],
     ['heater-mode', 'State', 0, heating],
-    ['heater-setpoint', 'Dimming', 19, idle],
+    ['heater-setpoint', 'Dimming', 19, heating],
     ['water-mode', 'Dimming', 1, idle],
     ['water-mode', 'State', 0, water],
     ['ac-switch', 'State', 0, cooling],

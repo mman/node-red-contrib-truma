@@ -547,7 +547,7 @@ shows what its partner must be, should you rebuild one.
 | Role              | Victron node                               | What it is                                                                     |
 | ----------------- | ------------------------------------------ | ------------------------------------------------------------------------------ |
 | `heater-mode`     | Virtual Switch, stepped, 3 steps           | The heating, whole: off \| 1 Eco · 2 High · 3 Boost; on at the setpoint shown  |
-| `heater-setpoint` | Virtual Switch, temperature setpoint       | 0–30 °C, dragging below 5 switches off; shows the room temperature             |
+| `heater-setpoint` | Virtual Switch, temperature setpoint       | 5–30 °C; shows the room temperature                                            |
 | `water-mode`      | Virtual Switch, stepped, 3 steps           | off \| 1 Eco · 2 Hot · 3 Boost                                                 |
 | `ac-mode`         | Virtual Switch, stepped, 4 steps           | The air conditioner, whole: off \| 1 Vent · 2 Cool · 3 Hot · 4 Auto            |
 | `ac-fan`          | Virtual Switch, stepped, 4 steps           | off \| 1 Low · 2 Mid · 3 High · 4 Night; on its own, ventilation at that speed |
@@ -562,6 +562,16 @@ A stepped switch has its own off, so the level control _is_ the on/off: tapping 
 heating on at the setpoint the setpoint control shows, and its off switches the heating off. The
 two toggles only ever repeated that, which is why the example no longer has them - six controls
 and three sensors, not eight.
+
+**The setpoint sliders never switch anything.** While an appliance is off, its slider sets what the
+level control will switch on at; while it is on, the slider changes the setpoint. Switching on and
+off is the level control's alone - a slider that could switch the heating on would take the air
+conditioner down with it, by the policy, from a nudge.
+
+**The setpoint sliders never switch anything.** While an appliance is off, its slider sets what the
+level control will switch on at; while it is on, the slider changes the setpoint. Switching on and
+off is the level control's alone - a slider that could switch the heating on would take the air
+conditioner down with it, by the policy, from a nudge.
 
 **The setpoint controls always show a temperature, never zero.** Off, they show what switching on
 would ask for: the live setpoint if there is one, else the last seen, else the adapter's

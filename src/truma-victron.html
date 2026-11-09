@@ -23,7 +23,7 @@
     oneditprepare: function () {
       const roles = [
         ['heater-mode', 'Heating — off | Eco · High · Boost (on/off and level in one)'],
-        ['heater-setpoint', 'Heating — temperature setpoint 0–30 °C'],
+        ['heater-setpoint', 'Heating — temperature setpoint 5–30 °C'],
         ['water-mode', 'Water — off | Eco · Hot · Boost'],
         ['ac-mode', 'AC — off | Vent · Cool · Hot · Auto (on/off and mode in one)'],
         ['ac-fan', 'AC — stepped: off | Low · Mid · High · Night'],
@@ -155,10 +155,10 @@
       The heating, whole: off, or on at a level. Switching on asks for whatever the setpoint control
       is showing - the last setpoint, or the <b>Heating default</b> when none has been seen.
     </dd>
-    <dt>heater-setpoint <span class="property-type">Temperature setpoint 0–30, step 1</span></dt>
+    <dt>heater-setpoint <span class="property-type">Temperature setpoint 5–30, step 1</span></dt>
     <dd>
-      The room setpoint. Dragging it below 5 switches the heating off, but it never shows zero: off,
-      it shows what switching on would ask for, so the control and the switch agree. Tick "include
+      The room setpoint. It never switches anything: while the heating is off it sets, and shows,
+      what the level control will switch on at; while on it changes the setpoint. Tick "include
       measurement" and the room temperature shows on the control.
     </dd>
     <dt>water-mode <span class="property-type">Stepped: 1 Eco · 2 Hot · 3 Boost</span></dt>
