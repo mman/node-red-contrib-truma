@@ -21,16 +21,11 @@
     oneditprepare: function () {
       const roles = [
         ['room-thermostat', 'Heating — Thermostat (off/heat, 5–30 °C, room temperature)'],
-        ['room-eco', 'Heating — Switch, linked: Eco'],
-        ['room-high', 'Heating — Switch, linked: High'],
-        ['room-boost', 'Heating — Switch, linked: Boost'],
-        ['sensor-water', 'Hot water — Temperature sensor, the parent of its three switches'],
-        ['water-eco', 'Hot water — Switch, linked: Eco'],
-        ['water-hot', 'Hot water — Switch, linked: Hot'],
-        ['water-boost', 'Hot water — Switch, linked: Boost'],
-        ['ac-heatercooler', 'AC — Heater Cooler (auto/heat/cool, fan, 16–30 °C)'],
+        ['water-thermostat', 'Hot water — Thermostat (off/heat, 40 eco / 50 hot / 60 boost)'],
+        ['ac-heatercooler', 'AC — Heater Cooler (off/cool, fan, 16–30 °C)'],
         ['ac-fan', 'AC — Fan, linked: ventilation and fan speed'],
         ['sensor-room', 'Sensor — room temperature'],
+        ['sensor-water', 'Sensor — water temperature'],
         ['sensor-ac', 'Sensor — air conditioner temperature'],
       ];
       const select = $('#node-input-role');
@@ -38,7 +33,7 @@
       select.val(this.role || 'room-thermostat');
       const show = () => {
         const role = select.val();
-        $('#truma-homekit-default-row').toggle(role.startsWith('room-'));
+        $('#truma-homekit-default-row').toggle(role === 'room-thermostat');
         $.getJSON('truma-homekit/roles', (list) => {
           const entry = list.find((e) => e.role === role);
           if (!entry) return;
@@ -87,7 +82,8 @@
     </div>
     <div style="color: #888; margin-top: 4px">
       Paste this into the homekit-service node's "Characteristic Properties". It limits the Home app
-      to what the heater can do: off and heat only, 5–30 °C, the air conditioner's 16–30 °C.
+      to what the heater can do: off and heat only, 5–30 °C, three stops for the water, off and cool
+      only for the air conditioner.
     </div>
   </div>
   <div class="form-row" id="truma-homekit-default-row">
@@ -122,8 +118,8 @@
 <script type="text/html" data-help-name="truma-homekit">
   <p>
     One HomeKit service's worth of the Truma heater, for
-    <code>node-red-contrib-homekit-bridged</code>. Twelve roles, one node each; together they make
-    three accessories and two sensors.
+    <code>node-red-contrib-homekit-bridged</code>. Seven roles, one node each; together they make
+    three accessories and three sensors.
   </p>
 
   <h3>Wiring</h3>
@@ -135,36 +131,35 @@
 
   <h3>Roles</h3>
   <p>
-    HomeKit has no control with named steps, so a level is three switches, one per level, of which
-    the adapters keep at most one on: switching one on asks for that level, and the others go off
-    with the state that follows. All off is off. Siri can name them: "turn on heating boost".
+    HomeKit's mode pickers are Apple's own lists; an accessory can only leave values out. So the
+    heater is three plain cards, each with what the picker can honestly say. The heating level (eco,
+    high, boost) is not on any of them: it stays with the panel and the GX.
   </p>
   <dl class="message-properties">
     <dt>room-thermostat <span class="property-type">Thermostat</span></dt>
     <dd>
-      Off or heat, 5–30 °C. Shows the room temperature; "heating" while the room is heated. Heat is
-      on at the last level; the level switches below choose one.
+      Off or heat, 5–30 °C. Shows the room temperature; "heating" while the room is heated. Heat
+      keeps the level the heating is at, or starts it in eco.
     </dd>
-    <dt>room-eco, room-high, room-boost <span class="property-type">Switch, linked</span></dt>
+    <dt>water-thermostat <span class="property-type">Thermostat</span></dt>
     <dd>
-      The heating level. On asks for that level at the setpoint the thermostat shows; off on the lit
-      switch is the heating off.
+      Off or heat, with a dial of three stops: 40 is eco, 50 is hot, 60 is boost. Evenly spaced for
+      the eye; on the bus eco is 40, hot is 60 and boost is a code. Shows the boiler temperature.
     </dd>
-    <dt>sensor-water <span class="property-type">TemperatureSensor, parent</span></dt>
-    <dd>
-      The boiler temperature, and the accessory its level switches hang off: hot water is a level,
-      not a dial, so it has no thermostat.
-    </dd>
-    <dt>water-eco, water-hot, water-boost <span class="property-type">Switch, linked</span></dt>
-    <dd>The water level, likewise; off on the lit switch is the water off.</dd>
     <dt>ac-heatercooler <span class="property-type">HeaterCooler</span></dt>
-    <dd>Auto, heat or cool, 16–30 °C, fan 25 % night / 50 % low / 75 % mid / 100 % high.</dd>
+    <dd>
+      Off or cool, 16–30 °C, fan 25 % night / 50 % low / 75 % mid / 100 % high. Hot and auto are
+      left out of the picker; chosen at the panel, they show as cool, and a setpoint or fan change
+      then keeps the mode the unit is in.
+    </dd>
     <dt>ac-fan <span class="property-type">Fanv2, linked</span></dt>
     <dd>On its own, ventilation at the chosen speed; with the unit running, its fan speed.</dd>
-    <dt>sensor-room, sensor-ac <span class="property-type">TemperatureSensor</span></dt>
+    <dt>
+      sensor-room, sensor-water, sensor-ac <span class="property-type">TemperatureSensor</span>
+    </dt>
     <dd>
-      The other two temperatures. Inactive while the bus is quiet; the Combi sensors show a fault
-      while the panel reports one.
+      The three temperatures. Inactive while the bus is quiet; the Combi sensors show a fault while
+      the panel reports one.
     </dd>
   </dl>
 

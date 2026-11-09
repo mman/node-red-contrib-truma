@@ -64,12 +64,7 @@ describe('the HomeKit layout', () => {
   it('names a real service for every role, and links the extras to a parent', () => {
     for (const role of HOMEKIT_ROLES)
       expect(SERVICE_CHARACTERISTICS[SERVICE_FOR_ROLE[role]]).toBeDefined();
-    for (const role of ['room-eco', 'room-high', 'room-boost'] as const)
-      expect(PARENT_FOR_ROLE[role]).toBe('room-thermostat');
-    // The water levels hang off the boiler's sensor: that is the Hot Water accessory.
-    for (const role of ['water-eco', 'water-hot', 'water-boost'] as const)
-      expect(PARENT_FOR_ROLE[role]).toBe('sensor-water');
-    expect(PARENT_FOR_ROLE['ac-fan']).toBe('ac-heatercooler');
+    expect(PARENT_FOR_ROLE).toEqual({ 'ac-fan': 'ac-heatercooler' });
   });
 
   it('only ever sends characteristics its service has, and configures only those', () => {
@@ -85,19 +80,24 @@ describe('the HomeKit layout', () => {
     }
   });
 
-  it('restricts the Combi thermostat to off and heat, and the dials to what the panel offers', () => {
+  it('restricts the pickers to off/heat and off/cool, and the dials to what the panel offers', () => {
     expect(CHARACTERISTIC_PROPERTIES['room-thermostat']).toMatchObject({
       TargetHeatingCoolingState: { validValues: [0, 1] },
       TargetTemperature: { minValue: 5, maxValue: 30, minStep: 1 },
     });
-    // A level switch is a plain switch; nothing to narrow.
-    for (const role of ['room-eco', 'water-boost'] as const)
-      expect(CHARACTERISTIC_PROPERTIES[role]).toEqual({});
-    // HomeKit's heating threshold stops at 25 by default; the Aventa goes to 30.
+    // Three stops, one per level.
+    expect(CHARACTERISTIC_PROPERTIES['water-thermostat']).toMatchObject({
+      TargetHeatingCoolingState: { validValues: [0, 1] },
+      TargetTemperature: { minValue: 40, maxValue: 60, minStep: 10 },
+    });
+    // Cool only, and only the cooling threshold, so Siri has one setpoint to land on.
     expect(CHARACTERISTIC_PROPERTIES['ac-heatercooler']).toMatchObject({
-      HeatingThresholdTemperature: { minValue: 16, maxValue: 30 },
+      TargetHeaterCoolerState: { validValues: [2] },
       CoolingThresholdTemperature: { minValue: 16, maxValue: 30 },
     });
+    expect(CHARACTERISTIC_PROPERTIES['ac-heatercooler']).not.toHaveProperty(
+      'HeatingThresholdTemperature',
+    );
   });
 
   it('is valid JSON for pasting, role by role', () => {
@@ -168,100 +168,72 @@ describe('room thermostat', () => {
   });
 });
 
-describe('heating level switches', () => {
-  it('light the one switch for the level the heating is at, and none while off', () => {
-    const levels = ['room-eco', 'room-high', 'room-boost'] as const;
-    expect(levels.map((r) => out(r, idle).out)).toEqual([
-      { On: false },
-      { On: false },
-      { On: false },
-    ]);
-    expect(levels.map((r) => out(r, heating).out)).toEqual([
-      { On: false },
-      { On: true },
-      { On: false },
-    ]);
-    const boosting = projectIntent(idle, { heating: { mode: 'boost', target: 21 } });
-    expect(levels.map((r) => out(r, boosting).out.On)).toEqual([false, false, true]);
-  });
-
-  it('ask for the level, at the setpoint the thermostat shows', () => {
-    // Running at 21: the level changes, the target is kept.
-    expect(ask('room-eco', { On: true }, heating).intent).toEqual({
-      heating: { mode: 'eco', target: 21 },
+describe('water thermostat', () => {
+  it('shows eco as 40, hot as 50, boost as 60, and off at the last level', () => {
+    expect(out('water-thermostat', idle).out).toMatchObject({
+      TargetHeatingCoolingState: 0,
+      TargetTemperature: 50,
     });
-    expect(ask('room-boost', { On: true }, heating).intent).toEqual({
-      heating: { mode: 'boost', target: 21 },
+    expect(out('water-thermostat', water).out).toMatchObject({
+      TargetHeatingCoolingState: 1,
+      TargetTemperature: 40,
     });
-    // Off: the default, or the setpoint last seen.
-    expect(ask('room-high', { On: true }, idle).intent).toEqual({
-      heating: { mode: 'high', target: 18 },
+    expect(
+      out('water-thermostat', projectIntent(idle, { water: { mode: 'hot' } })).out
+        .TargetTemperature,
+    ).toBe(50);
+    expect(out('water-thermostat', boosting).out).toMatchObject({
+      TargetHeatingCoolingState: 1,
+      TargetTemperature: 60,
     });
-    const m = out('room-high', heating).memory;
-    expect(ask('room-high', { On: true }, idle, m).intent).toEqual({
-      heating: { mode: 'high', target: 21 },
-    });
-  });
-
-  it('switch the heating off from the lit switch, and do nothing from an unlit one', () => {
-    expect(ask('room-high', { On: false }, heating).intent).toEqual({ heating: { on: false } });
-    const r = ask('room-eco', { On: false }, heating);
-    expect(r.intent).toBeNull();
-    expect(r.note).toContain('not at eco');
-    expect(ask('room-boost', { On: false }, idle).intent).toBeNull();
-  });
-
-  it('follow the real captures one at a time', () => {
-    const steps = controlSteps('real-heat-eco-21-then-23.lin').filter((s) =>
-      homekitReady('room-eco', s.control),
-    );
-    const lit = steps.map(
-      (s) =>
-        (['room-eco', 'room-high', 'room-boost'] as const).filter((r) => out(r, s.control).out.On)
-          .length,
-    );
-    expect(Math.max(...lit)).toBe(1);
-    expect(steps.some((s) => out('room-eco', s.control).out.On)).toBe(true);
-  });
-});
-
-describe('water level switches', () => {
-  it('light the one switch for the level the water is at, and none while off', () => {
-    const levels = ['water-eco', 'water-hot', 'water-boost'] as const;
-    expect(levels.map((r) => out(r, idle).out.On)).toEqual([false, false, false]);
-    expect(levels.map((r) => out(r, water).out.On)).toEqual([true, false, false]);
-    expect(levels.map((r) => out(r, boosting).out.On)).toEqual([false, false, true]);
-  });
-
-  it('light each level in turn through the real capture, never two at once', () => {
-    const levels = ['water-eco', 'water-hot', 'water-boost'] as const;
-    const steps = controlSteps('real-water-levels.lin').filter((s) =>
-      homekitReady('water-eco', s.control),
-    );
-    const seen = new Set<string>();
-    for (const s of steps) {
-      const on = levels.filter((r) => out(r, s.control).out.On);
-      expect(on.length).toBeLessThanOrEqual(1);
-      for (const r of on) seen.add(r);
+    for (const [control, dial] of [
+      [water, 40],
+      [boosting, 60],
+    ] as const) {
+      const m = out('water-thermostat', control).memory;
+      expect(out('water-thermostat', idle, m).out.TargetTemperature).toBe(dial);
     }
-    expect(seen).toEqual(new Set(levels));
   });
 
-  it('ask for the level on, and for off from the lit switch only', () => {
-    expect(ask('water-eco', { On: true }, idle).intent).toEqual({ water: { mode: 'eco' } });
-    expect(ask('water-hot', { On: true }, water).intent).toEqual({ water: { mode: 'hot' } });
-    expect(ask('water-boost', { On: true }, water).intent).toEqual({ water: { mode: 'boost' } });
-    expect(ask('water-boost', { On: false }, boosting).intent).toEqual({ water: { mode: 'off' } });
-    expect(ask('water-eco', { On: false }, water).intent).toEqual({ water: { mode: 'off' } });
-    // Boost off while at eco: another level is on, and stays.
-    const r = ask('water-boost', { On: false }, water);
+  it('reports heating while the boiler heats, for every level', () => {
+    const steps = controlSteps('real-water-levels.lin');
+    const heatingAt = steps.filter(
+      (s) => out('water-thermostat', s.control).out.CurrentHeatingCoolingState === 1,
+    );
+    expect(heatingAt.length).toBeGreaterThan(0);
+    expect(new Set(heatingAt.map((s) => s.control.water.mode))).toEqual(
+      new Set(['eco', 'hot', 'boost']),
+    );
+  });
+
+  it('maps the dial to eco, hot or boost, and Heat to the last level', () => {
+    expect(ask('water-thermostat', { TargetTemperature: 40 }, boosting).intent).toEqual({
+      water: { mode: 'eco' },
+    });
+    expect(ask('water-thermostat', { TargetTemperature: 50 }, water).intent).toEqual({
+      water: { mode: 'hot' },
+    });
+    expect(ask('water-thermostat', { TargetTemperature: 60 }, water).intent).toEqual({
+      water: { mode: 'boost' },
+    });
+    expect(ask('water-thermostat', { TargetHeatingCoolingState: 1 }, idle).intent).toEqual({
+      water: { mode: 'hot' },
+    });
+    const b = out('water-thermostat', boosting).memory;
+    expect(ask('water-thermostat', { TargetHeatingCoolingState: 1 }, idle, b).intent).toEqual({
+      water: { mode: 'boost' },
+    });
+    expect(
+      ask('water-thermostat', { TargetHeatingCoolingState: 1, TargetTemperature: 40 }, idle).intent,
+    ).toEqual({
+      water: { mode: 'eco' },
+    });
+    expect(ask('water-thermostat', { TargetHeatingCoolingState: 0 }, water).intent).toEqual({
+      water: { mode: 'off' },
+    });
+    const r = ask('water-thermostat', { TargetTemperature: 40 }, idle);
     expect(r.intent).toBeNull();
-    expect(r.note).toContain('not at boost');
-  });
-
-  it('are the whole of the water: the sensor they hang off never asks anything', () => {
-    expect(ask('sensor-water', { CurrentTemperature: 50 }, water).intent).toBeNull();
-    expect(out('sensor-water', water).out.CurrentTemperature).toBeTypeOf('number');
+    expect(r.memory.waterOnMode).toBe('eco');
   });
 });
 
@@ -272,12 +244,21 @@ describe('air conditioner', () => {
       TargetHeaterCoolerState: 2,
       CurrentHeaterCoolerState: 3,
       CoolingThresholdTemperature: 22,
-      HeatingThresholdTemperature: 22,
       RotationSpeed: 75,
     });
+    expect(out('ac-heatercooler', cooling).out).not.toHaveProperty('HeatingThresholdTemperature');
     expect(out('ac-heatercooler', idle).out).toMatchObject({
       Active: 0,
+      TargetHeaterCoolerState: 2,
       CurrentHeaterCoolerState: 0,
+    });
+    // Hot from the panel: the picker has only cool to show it as, but "current" is honest.
+    const hot = projectIntent(idle, { ac: { mode: 'hot', fan: 'low', target: 24 } });
+    expect(out('ac-heatercooler', hot).out).toMatchObject({
+      Active: 1,
+      TargetHeaterCoolerState: 2,
+      CurrentHeaterCoolerState: 2,
+      CoolingThresholdTemperature: 24,
     });
     // Ventilation is the fan's business, not the heater-cooler's.
     expect(out('ac-heatercooler', venting).out).toMatchObject({ Active: 0 });
@@ -296,9 +277,9 @@ describe('air conditioner', () => {
     ).toBe(true);
   });
 
-  it('switches on in the chosen mode with the remembered fan and setpoint', () => {
-    // Switched on from off: the mode asked for, and the fan the unit last ran
-    // at - none yet here, so low - with the setpoint the frame still shows.
+  it('switches on in cool with the remembered fan and setpoint', () => {
+    // Switched on from off: cool, and the fan the unit last ran at - none
+    // yet here, so low - with the setpoint the frame still shows.
     expect(
       ask('ac-heatercooler', { Active: 1, TargetHeaterCoolerState: 2 }, idle).intent,
     ).toMatchObject({ ac: { mode: 'cool', fan: 'low' } });
@@ -307,19 +288,23 @@ describe('air conditioner', () => {
       ac: { mode: 'cool', fan: 'mid', target: 22 },
     });
     expect(ask('ac-heatercooler', { Active: 0 }, cooling).intent).toEqual({ ac: { on: false } });
-    expect(ask('ac-heatercooler', { TargetHeaterCoolerState: 1 }, cooling).intent).toEqual({
-      ac: { mode: 'hot', fan: 'mid', target: 22 },
-    });
     expect(ask('ac-heatercooler', { CoolingThresholdTemperature: 24 }, cooling).intent).toEqual({
       ac: { mode: 'cool', fan: 'mid', target: 24 },
     });
     expect(ask('ac-heatercooler', { RotationSpeed: 100 }, cooling).intent).toEqual({
       ac: { mode: 'cool', fan: 'high', target: 22 },
     });
+    // The picker's one value says nothing; alone it asks for nothing.
+    expect(ask('ac-heatercooler', { TargetHeaterCoolerState: 2 }, cooling).intent).toBeNull();
+    // Running hot or auto from the panel: a setpoint change keeps that mode.
+    const hot = projectIntent(idle, { ac: { mode: 'hot', fan: 'low', target: 24 } });
+    expect(ask('ac-heatercooler', { CoolingThresholdTemperature: 26 }, hot).intent).toEqual({
+      ac: { mode: 'hot', fan: 'low', target: 26 },
+    });
     // Settings while off are kept for when it is switched on.
-    const r = ask('ac-heatercooler', { TargetHeaterCoolerState: 0 }, idle);
+    const r = ask('ac-heatercooler', { CoolingThresholdTemperature: 20 }, idle);
     expect(r.intent).toBeNull();
-    expect(r.memory.acMode).toBe('auto');
+    expect(r.memory.acTarget).toBe(20);
   });
 
   it('lets the fan on its own mean ventilation', () => {
@@ -374,17 +359,14 @@ describe('round trips', () => {
   const cases: [HomekitRole, Record<string, unknown>, TrumaControl][] = [
     ['room-thermostat', { TargetHeatingCoolingState: 1, TargetTemperature: 23 }, idle],
     ['room-thermostat', { TargetHeatingCoolingState: 0 }, heating],
-    ['room-boost', { On: true }, heating],
-    ['room-high', { On: false }, heating],
-    ['water-eco', { On: true }, idle],
-    ['water-boost', { On: true }, water],
-    ['water-boost', { On: false }, boosting],
+    ['water-thermostat', { TargetHeatingCoolingState: 1, TargetTemperature: 40 }, idle],
+    ['water-thermostat', { TargetTemperature: 60 }, water],
     [
       'ac-heatercooler',
       {
         Active: 1,
-        TargetHeaterCoolerState: 1,
-        HeatingThresholdTemperature: 25,
+        TargetHeaterCoolerState: 2,
+        CoolingThresholdTemperature: 25,
         RotationSpeed: 100,
       },
       idle,

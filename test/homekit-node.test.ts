@@ -109,24 +109,24 @@ describe('truma-homekit node', () => {
   });
 
   it('acts only on messages from the Home app, unless told otherwise', async () => {
-    await helper.load(registerTrumaHomekit, flow('water-boost'));
+    await helper.load(registerTrumaHomekit, flow('water-thermostat'));
     const a = helper.getNode('a');
     const errors = errorsOf(a);
     const truma = received(helper.getNode('truma'));
     a.receive(state(idle));
-    a.receive({ payload: { On: true } });
+    a.receive({ payload: { TargetHeatingCoolingState: 1 } });
     await waitFor(() => errors[0]);
     expect(errors[0]).toContain('not a truma state');
     expect(truma).toHaveLength(0);
     await helper.unload();
 
-    await helper.load(registerTrumaHomekit, flow('water-boost', { acceptUnsessioned: true }));
+    await helper.load(registerTrumaHomekit, flow('water-thermostat', { acceptUnsessioned: true }));
     const b = helper.getNode('a');
     const trumaB = received(helper.getNode('truma'));
     b.receive(state(idle));
-    b.receive({ payload: { On: true } });
+    b.receive({ payload: { TargetHeatingCoolingState: 1 } });
     await waitFor(() => trumaB[0]);
-    expect(trumaB[0]!.payload).toEqual({ water: { mode: 'boost' } });
+    expect(trumaB[0]!.payload).toEqual({ water: { mode: 'hot' } });
   });
 
   it('takes a change back when its own command fails', async () => {
@@ -214,8 +214,13 @@ describe('describeOut', () => {
       }),
     ).toBe('heat 21°C · heating · 19.5°C');
     expect(describeOut('ac-fan', { Active: 1, RotationSpeed: 75 })).toBe('on 75%');
-    expect(describeOut('room-high', { On: true })).toBe('on');
-    expect(describeOut('water-boost', { On: false })).toBe('off');
+    expect(
+      describeOut('ac-heatercooler', {
+        Active: 1,
+        TargetHeaterCoolerState: 2,
+        CoolingThresholdTemperature: 22,
+      }),
+    ).toBe('cool · 22°C');
     expect(
       describeOut('ac-heatercooler', {
         Active: 1,
