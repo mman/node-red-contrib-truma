@@ -169,7 +169,7 @@ describe('truma-homekit node', () => {
   });
 
   it('says nothing until the heater has reported', async () => {
-    await helper.load(registerTrumaHomekit, flow('ac-heatercooler'));
+    await helper.load(registerTrumaHomekit, flow('ac-thermostat'));
     const a = helper.getNode('a');
     const hk = received(helper.getNode('hk'));
     const truma = received(helper.getNode('truma'));
@@ -216,20 +216,20 @@ describe('describeOut', () => {
     expect(describeOut('room-fan', { Active: 1, RotationSpeed: 67 })).toBe('on 67%');
     expect(describeOut('ac-fan', { Active: 1, RotationSpeed: 75 })).toBe('on 75%');
     expect(
-      describeOut('ac-heatercooler', {
-        Active: 1,
-        TargetHeaterCoolerState: 2,
-        CoolingThresholdTemperature: 22,
+      describeOut('ac-thermostat', {
+        TargetHeatingCoolingState: 2,
+        CurrentHeatingCoolingState: 2,
+        TargetTemperature: 22,
       }),
-    ).toBe('cool · 22°C');
+    ).toBe('cool 22°C · cooling');
     expect(
-      describeOut('ac-heatercooler', {
-        Active: 1,
-        TargetHeaterCoolerState: 2,
-        CoolingThresholdTemperature: 22,
+      describeOut('ac-thermostat', {
+        TargetHeatingCoolingState: 0,
+        CurrentHeatingCoolingState: 0,
+        TargetTemperature: 22,
         CurrentTemperature: 24,
       }),
-    ).toBe('cool · 22°C · 24°C');
+    ).toBe('off · 24°C');
     expect(describeOut('sensor-room', { StatusActive: false, StatusFault: 1 })).toBe(
       'no reading · inactive · fault',
     );

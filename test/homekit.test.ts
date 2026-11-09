@@ -70,9 +70,7 @@ describe('the HomeKit layout', () => {
   it('names a real service for every role, and links the extras to a parent', () => {
     for (const role of HOMEKIT_ROLES)
       expect(SERVICE_CHARACTERISTICS[SERVICE_FOR_ROLE[role]]).toBeDefined();
-    // The AC fan is an accessory of its own: the Home app gives a fan linked
-    // to a HeaterCooler no tile, where one linked to a Thermostat gets one.
-    expect(PARENT_FOR_ROLE).toEqual({ 'room-fan': 'room-thermostat' });
+    expect(PARENT_FOR_ROLE).toEqual({ 'room-fan': 'room-thermostat', 'ac-fan': 'ac-thermostat' });
   });
 
   it('only ever sends characteristics its service has, and configures only those', () => {
@@ -98,16 +96,11 @@ describe('the HomeKit layout', () => {
       TargetHeatingCoolingState: { validValues: [0, 1] },
       TargetTemperature: { minValue: 40, maxValue: 60, minStep: 10 },
     });
-    // Cool only, and only the cooling threshold, so Siri has one setpoint to land on.
-    expect(CHARACTERISTIC_PROPERTIES['ac-heatercooler']).toMatchObject({
-      TargetHeaterCoolerState: { validValues: [2] },
-      CoolingThresholdTemperature: { minValue: 16, maxValue: 30 },
-    });
-    expect(CHARACTERISTIC_PROPERTIES['ac-heatercooler']).not.toHaveProperty(
-      'HeatingThresholdTemperature',
-    );
-    expect(CHARACTERISTIC_PROPERTIES['ac-heatercooler']).toMatchObject({
-      RotationSpeed: { minValue: 0, maxValue: 100, minStep: 25 },
+    // Off or cool on the picker; "current" is left whole, so a hot run set
+    // at the panel is reported as heating.
+    expect(CHARACTERISTIC_PROPERTIES['ac-thermostat']).toEqual({
+      TargetHeatingCoolingState: { validValues: [0, 2] },
+      TargetTemperature: { minValue: 16, maxValue: 30, minStep: 1 },
     });
   });
 
@@ -284,74 +277,71 @@ describe('water thermostat', () => {
 });
 
 describe('air conditioner', () => {
-  it('shows cooling as active and cool, with its fan and setpoint', () => {
-    expect(out('ac-heatercooler', cooling).out).toMatchObject({
-      Active: 1,
-      TargetHeaterCoolerState: 2,
-      CurrentHeaterCoolerState: 3,
-      CoolingThresholdTemperature: 22,
-      RotationSpeed: 75,
+  it('shows cooling as cool at its setpoint, with the fan beside it', () => {
+    expect(out('ac-thermostat', cooling).out).toMatchObject({
+      TargetHeatingCoolingState: 2,
+      CurrentHeatingCoolingState: 2,
+      TargetTemperature: 22,
+      TemperatureDisplayUnits: 0,
     });
-    expect(out('ac-heatercooler', cooling).out).not.toHaveProperty('HeatingThresholdTemperature');
     expect(out('ac-fan', cooling).out).toEqual({ Active: 1, RotationSpeed: 75 });
-    expect(out('ac-heatercooler', idle).out).toMatchObject({
-      Active: 0,
-      TargetHeaterCoolerState: 2,
-      CurrentHeaterCoolerState: 0,
+    expect(out('ac-thermostat', idle).out).toMatchObject({
+      TargetHeatingCoolingState: 0,
+      CurrentHeatingCoolingState: 0,
     });
     // Hot from the panel: the picker has only cool to show it as, but "current" is honest.
     const hot = projectIntent(idle, { ac: { mode: 'hot', fan: 'low', target: 24 } });
-    expect(out('ac-heatercooler', hot).out).toMatchObject({
-      Active: 1,
-      TargetHeaterCoolerState: 2,
-      CurrentHeaterCoolerState: 2,
-      CoolingThresholdTemperature: 24,
+    expect(out('ac-thermostat', hot).out).toMatchObject({
+      TargetHeatingCoolingState: 2,
+      CurrentHeatingCoolingState: 1,
+      TargetTemperature: 24,
     });
-    // Ventilation is the fan's business, not the heater-cooler's.
-    expect(out('ac-heatercooler', venting).out).toMatchObject({ Active: 0 });
+    // Ventilation is the fan's business, not the thermostat's.
+    expect(out('ac-thermostat', venting).out).toMatchObject({ TargetHeatingCoolingState: 0 });
     expect(out('ac-fan', venting).out).toEqual({ Active: 1, RotationSpeed: 50 });
     expect(out('ac-fan', idle).out.Active).toBe(0);
   });
 
   it('reads the real captures, speeds included', () => {
     const steps = controlSteps('real-ac-cool-speeds.lin').filter((s) =>
-      homekitReady('ac-heatercooler', s.control),
+      homekitReady('ac-thermostat', s.control),
     );
-    const speeds = new Set(steps.map((s) => out('ac-heatercooler', s.control).out.RotationSpeed));
+    const speeds = new Set(steps.map((s) => out('ac-fan', s.control).out.RotationSpeed));
     expect(speeds).toEqual(new Set([25, 50, 75, 100]));
     expect(
-      steps.some((s) => out('ac-heatercooler', s.control).out.CurrentTemperature !== undefined),
+      steps.some((s) => out('ac-thermostat', s.control).out.CurrentTemperature !== undefined),
     ).toBe(true);
   });
 
   it('switches on in cool with the remembered fan and setpoint', () => {
     // Switched on from off: cool, and the fan the unit last ran at - none
     // yet here, so low - with the setpoint the frame still shows.
-    expect(
-      ask('ac-heatercooler', { Active: 1, TargetHeaterCoolerState: 2 }, idle).intent,
-    ).toMatchObject({ ac: { mode: 'cool', fan: 'low' } });
-    const m = out('ac-heatercooler', cooling).memory;
-    expect(ask('ac-heatercooler', { Active: 1 }, idle, m).intent).toEqual({
+    expect(ask('ac-thermostat', { TargetHeatingCoolingState: 2 }, idle).intent).toMatchObject({
+      ac: { mode: 'cool', fan: 'low' },
+    });
+    const m = out('ac-thermostat', cooling).memory;
+    expect(ask('ac-thermostat', { TargetHeatingCoolingState: 2 }, idle, m).intent).toEqual({
       ac: { mode: 'cool', fan: 'mid', target: 22 },
     });
-    expect(ask('ac-heatercooler', { Active: 0 }, cooling).intent).toEqual({ ac: { on: false } });
-    expect(ask('ac-heatercooler', { CoolingThresholdTemperature: 24 }, cooling).intent).toEqual({
+    expect(
+      ask('ac-thermostat', { TargetHeatingCoolingState: 2, TargetTemperature: 25 }, idle).intent,
+    ).toMatchObject({ ac: { mode: 'cool', target: 25 } });
+    expect(ask('ac-thermostat', { TargetHeatingCoolingState: 0 }, cooling).intent).toEqual({
+      ac: { on: false },
+    });
+    expect(ask('ac-thermostat', { TargetTemperature: 24 }, cooling).intent).toEqual({
       ac: { mode: 'cool', fan: 'mid', target: 24 },
     });
-    expect(ask('ac-heatercooler', { RotationSpeed: 100 }, cooling).intent).toEqual({
-      ac: { mode: 'cool', fan: 'high', target: 22 },
-    });
-    // The picker's one value says nothing; alone it asks for nothing.
-    expect(ask('ac-heatercooler', { TargetHeaterCoolerState: 2 }, cooling).intent).toBeNull();
     // Running hot or auto from the panel: a setpoint change keeps that mode.
     const hot = projectIntent(idle, { ac: { mode: 'hot', fan: 'low', target: 24 } });
-    expect(ask('ac-heatercooler', { CoolingThresholdTemperature: 26 }, hot).intent).toEqual({
+    expect(ask('ac-thermostat', { TargetTemperature: 26 }, hot).intent).toEqual({
       ac: { mode: 'hot', fan: 'low', target: 26 },
     });
-    // Settings while off are kept for when it is switched on.
-    const r = ask('ac-heatercooler', { CoolingThresholdTemperature: 20 }, idle);
-    expect(r.intent).toBeNull();
-    expect(r.memory.acTarget).toBe(20);
+    // A temperature on a unit that is off switches it on, as on the other thermostats.
+    expect(ask('ac-thermostat', { TargetTemperature: 20 }, idle).intent).toEqual({
+      ac: { mode: 'cool', fan: 'low', target: 20 },
+    });
+    expect(ask('ac-thermostat', {}, cooling).intent).toBeNull();
   });
 
   it('lets the fan on its own mean ventilation', () => {
@@ -449,16 +439,8 @@ describe('round trips', () => {
     ['water-thermostat', { TargetTemperature: 60 }, water],
     ['water-thermostat', { TargetTemperature: 60 }, idle],
     ['room-thermostat', { TargetTemperature: 20 }, idle],
-    [
-      'ac-heatercooler',
-      {
-        Active: 1,
-        TargetHeaterCoolerState: 2,
-        CoolingThresholdTemperature: 25,
-        RotationSpeed: 100,
-      },
-      idle,
-    ],
+    ['ac-thermostat', { TargetHeatingCoolingState: 2, TargetTemperature: 25 }, idle],
+    ['ac-thermostat', { TargetHeatingCoolingState: 0 }, cooling],
     ['ac-fan', { Active: 1, RotationSpeed: 25 }, idle],
   ];
   for (const [role, chars, control] of cases) {

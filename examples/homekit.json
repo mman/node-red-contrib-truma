@@ -4,7 +4,7 @@
     "type": "tab",
     "label": "Truma — HomeKit",
     "disabled": false,
-    "info": "The Truma heater as HomeKit accessories, through node-red-contrib-homekit-bridged.\n\nThree accessories and three sensors: a Heating thermostat (off/heat, 5-30 °C) with a linked fan whose speed is the level (33 eco / 67 high / 100 boost), a Hot Water thermostat (off/heat, a dial of three stops: 40 eco, 50 hot, 60 boost), an Air Conditioner (off/cool, 16-30 °C, fan speed on the card), and temperature sensors for the room, the boiler and the air conditioner. HomeKit's pickers are Apple's lists, and an accessory can only leave values out; the heating level rides on the fan instead. The Home app folds a linked fan into its parent's tile; it is reachable through the tile's settings.\n\nBefore deploying:\n\n1. Set the serial port on the `truma` node, set its mode to **active** and tick the confirmation - the real iNet box must be off the bus.\n2. Open each `homekit-service` node and choose your bridge where it says REPLACE-WITH-YOUR-BRIDGE. The linked service (the heating fan) keeps an empty bridge and points at its parent service, which is already set.\n3. The Characteristic Properties on each service node are already filled in; each `truma homekit` node shows the same JSON with a Copy button, should you rebuild one.\n4. Deploy, then pair the bridge in the Home app.\n"
+    "info": "The Truma heater as HomeKit accessories, through node-red-contrib-homekit-bridged.\n\nThree accessories and three sensors: a Heating thermostat (off/heat, 5-30 °C) with a linked fan whose speed is the level (33 eco / 67 high / 100 boost), a Hot Water thermostat (off/heat, a dial of three stops: 40 eco, 50 hot, 60 boost), an Air Conditioner thermostat (off/cool, 16-30 °C) with a linked fan (speed, and ventilation on its own), and temperature sensors for the room, the boiler and the air conditioner. HomeKit's pickers are Apple's lists, and an accessory can only leave values out; the heating level rides on the fan instead. The Home app folds a linked fan into its parent's tile; it is reachable through the tile's settings.\n\nBefore deploying:\n\n1. Set the serial port on the `truma` node, set its mode to **active** and tick the confirmation - the real iNet box must be off the bus.\n2. Open each `homekit-service` node and choose your bridge where it says REPLACE-WITH-YOUR-BRIDGE. The linked services (the two fans) keep an empty bridge and point at their parent service, which is already set.\n3. The Characteristic Properties on each service node are already filled in; each `truma homekit` node shows the same JSON with a Copy button, should you rebuild one.\n4. Deploy, then pair the bridge in the Home app.\n"
   },
   {
     "id": "truma-hk-notes",
@@ -41,7 +41,8 @@
         "hk-room-thermostat",
         "hk-room-fan",
         "hk-water-thermostat",
-        "hk-ac-heatercooler",
+        "hk-ac-thermostat",
+        "hk-ac-fan",
         "hk-sensor-room",
         "hk-sensor-water",
         "hk-sensor-ac"
@@ -51,7 +52,8 @@
         "hk-room-thermostat",
         "hk-room-fan",
         "hk-water-thermostat",
-        "hk-ac-heatercooler",
+        "hk-ac-thermostat",
+        "hk-ac-fan",
         "hk-sensor-room",
         "hk-sensor-water",
         "hk-sensor-ac"
@@ -179,20 +181,20 @@
     "wires": [["hk-water-thermostat"], []]
   },
   {
-    "id": "hk-ac-heatercooler",
+    "id": "hk-ac-thermostat",
     "type": "truma-homekit",
     "z": "truma-hk-tab",
     "name": "air conditioner",
-    "role": "ac-heatercooler",
+    "role": "ac-thermostat",
     "defaultTarget": 18,
     "acceptUnsessioned": false,
     "revertAfterMs": 240000,
     "x": 420,
     "y": 320,
-    "wires": [["svc-ac-heatercooler"], ["truma-hk-node"]]
+    "wires": [["svc-ac-thermostat"], ["truma-hk-node"]]
   },
   {
-    "id": "svc-ac-heatercooler",
+    "id": "svc-ac-thermostat",
     "type": "homekit-service",
     "z": "truma-hk-tab",
     "isParent": true,
@@ -201,7 +203,7 @@
     "accessoryId": "",
     "parentService": "",
     "name": "Air Conditioner",
-    "serviceName": "HeaterCooler",
+    "serviceName": "Thermostat",
     "topic": "",
     "filter": false,
     "manufacturer": "Truma",
@@ -211,12 +213,52 @@
     "hardwareRev": "",
     "softwareRev": "",
     "cameraConfigVideoProcessor": "",
-    "characteristicProperties": "{\"TargetHeaterCoolerState\":{\"validValues\":[2]},\"CoolingThresholdTemperature\":{\"minValue\":16,\"maxValue\":30,\"minStep\":1},\"RotationSpeed\":{\"minValue\":0,\"maxValue\":100,\"minStep\":25}}",
+    "characteristicProperties": "{\"TargetHeatingCoolingState\":{\"validValues\":[0,2]},\"TargetTemperature\":{\"minValue\":16,\"maxValue\":30,\"minStep\":1}}",
     "waitForSetupMsg": false,
     "outputs": 2,
     "x": 720,
     "y": 320,
-    "wires": [["hk-ac-heatercooler"], []]
+    "wires": [["hk-ac-thermostat"], []]
+  },
+  {
+    "id": "hk-ac-fan",
+    "type": "truma-homekit",
+    "z": "truma-hk-tab",
+    "name": "air conditioner fan",
+    "role": "ac-fan",
+    "defaultTarget": 18,
+    "acceptUnsessioned": false,
+    "revertAfterMs": 240000,
+    "x": 430,
+    "y": 380,
+    "wires": [["svc-ac-fan"], ["truma-hk-node"]]
+  },
+  {
+    "id": "svc-ac-fan",
+    "type": "homekit-service",
+    "z": "truma-hk-tab",
+    "isParent": false,
+    "hostType": "0",
+    "bridge": "",
+    "accessoryId": "",
+    "parentService": "svc-ac-thermostat",
+    "name": "Air Conditioner Fan",
+    "serviceName": "Fanv2",
+    "topic": "",
+    "filter": false,
+    "manufacturer": "Truma",
+    "model": "Aventa",
+    "serialNo": "truma-ac-fan",
+    "firmwareRev": "",
+    "hardwareRev": "",
+    "softwareRev": "",
+    "cameraConfigVideoProcessor": "",
+    "characteristicProperties": "{\"RotationSpeed\":{\"minValue\":0,\"maxValue\":100,\"minStep\":25}}",
+    "waitForSetupMsg": false,
+    "outputs": 2,
+    "x": 720,
+    "y": 380,
+    "wires": [["hk-ac-fan"], []]
   },
   {
     "id": "hk-sensor-room",
@@ -228,7 +270,7 @@
     "acceptUnsessioned": false,
     "revertAfterMs": 240000,
     "x": 420,
-    "y": 400,
+    "y": 460,
     "wires": [["svc-sensor-room"], ["truma-hk-node"]]
   },
   {
@@ -255,7 +297,7 @@
     "waitForSetupMsg": false,
     "outputs": 2,
     "x": 720,
-    "y": 400,
+    "y": 460,
     "wires": [["hk-sensor-room"], []]
   },
   {
@@ -268,7 +310,7 @@
     "acceptUnsessioned": false,
     "revertAfterMs": 240000,
     "x": 420,
-    "y": 460,
+    "y": 520,
     "wires": [["svc-sensor-water"], ["truma-hk-node"]]
   },
   {
@@ -295,7 +337,7 @@
     "waitForSetupMsg": false,
     "outputs": 2,
     "x": 720,
-    "y": 460,
+    "y": 520,
     "wires": [["hk-sensor-water"], []]
   },
   {
@@ -308,7 +350,7 @@
     "acceptUnsessioned": false,
     "revertAfterMs": 240000,
     "x": 450,
-    "y": 520,
+    "y": 580,
     "wires": [["svc-sensor-ac"], ["truma-hk-node"]]
   },
   {
@@ -335,7 +377,7 @@
     "waitForSetupMsg": false,
     "outputs": 2,
     "x": 720,
-    "y": 520,
+    "y": 580,
     "wires": [["hk-sensor-ac"], []]
   }
 ]

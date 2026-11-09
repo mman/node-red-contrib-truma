@@ -90,9 +90,12 @@ export function describeOut(role: HomekitRole, out: OutValues | null): string {
   switch (role) {
     case 'room-thermostat':
     case 'water-thermostat':
+    case 'ac-thermostat':
       return [
-        out.TargetHeatingCoolingState ? `heat ${out.TargetTemperature}°C` : 'off',
-        out.CurrentHeatingCoolingState ? 'heating' : '',
+        out.TargetHeatingCoolingState
+          ? `${role === 'ac-thermostat' ? 'cool' : 'heat'} ${out.TargetTemperature}°C`
+          : 'off',
+        ['', 'heating', 'cooling'][out.CurrentHeatingCoolingState as number] ?? '',
         temp,
       ]
         .filter(Boolean)
@@ -100,14 +103,6 @@ export function describeOut(role: HomekitRole, out: OutValues | null): string {
     case 'room-fan':
     case 'ac-fan':
       return out.Active ? `on ${out.RotationSpeed}%` : 'off';
-    case 'ac-heatercooler':
-      return [
-        out.Active ? 'cool' : 'off',
-        out.Active ? `${out.CoolingThresholdTemperature}°C` : '',
-        temp,
-      ]
-        .filter(Boolean)
-        .join(' · ');
     default:
       return [
         temp || 'no reading',

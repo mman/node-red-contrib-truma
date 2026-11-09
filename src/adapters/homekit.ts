@@ -4,9 +4,8 @@
  * HomeKit has no heater with a fan level, no boiler, no notion of "eco", and
  * no control with named steps: its mode pickers are Apple's own lists, and
  * the one thing an accessory can do to them is leave values out. What it has
- * is a Thermostat (off/heat, a setpoint, the current temperature), a
- * HeaterCooler (on/off, auto/heat/cool, thresholds, a fan speed), a Fan and a
- * TemperatureSensor. The heater is three plain cards:
+ * is a Thermostat (off/heat/cool/auto, a setpoint, the current temperature),
+ * a Fan and a TemperatureSensor. The heater is three plain cards:
  *
  *   room    Thermostat, off or heat, 5-30 °C, with a linked Fan whose speed
  *           is the level: 33 eco, 67 high, 100 boost. Heat on the thermostat
@@ -17,21 +16,19 @@
  *   water   Thermostat, off or heat, with a dial of three: 40 eco, 50 hot,
  *           60 boost. Boost has no temperature on the bus (it is coded 200),
  *           so the dial's numbers are for the eye, evenly spaced.
- *   ac      HeaterCooler, off or cool, 16-30 °C, with the fan speed on the
- *           card. Hot and auto are left out of the picker; set at the
- *           panel, they show as cool, since there is nothing else to show
- *           them as. An optional Fan accessory of its own adds ventilation
- *           (the fan with the unit off); the example leaves it out. It
- *           cannot be a linked service: the Home app folds a fan linked to
- *           a HeaterCooler into the card and gives it no tile, where a fan
- *           linked to a Thermostat gets one.
+ *   ac      Thermostat, off or cool, 16-30 °C, the same shape as the room's:
+ *           a linked Fan for the speed, which on its own is ventilation. Hot
+ *           and auto are left out of the picker; set at the panel, they show
+ *           as cool, and "current" says what the unit really does.
  *   sensors three TemperatureSensors, for the room, the boiler and the air
  *           conditioner's own sensor.
  *
- * A Thermostat rather than a HeaterCooler for the Combi because Siri can set
- * a Thermostat's temperature directly, and only a Thermostat has one; the
- * HeaterCooler has two thresholds, and "set it to 21" over Siri lands on the
- * wrong one often enough to be reported as a bug in every bridge.
+ * Thermostats rather than HomeKit's HeaterCooler throughout. The heater has
+ * one setpoint per appliance; the HeaterCooler has two thresholds, and "set
+ * it to 21" over Siri lands on the wrong one often enough to be reported as
+ * a bug in every bridge. And the Home app folds a fan linked to a
+ * HeaterCooler into the card and gives it no tile, where a fan linked to a
+ * Thermostat is there under the tile's settings.
  *
  * Each role is one service node on the NRCHKB side and one adapter node on
  * this side. The mapping is a table in two directions over the control view;
@@ -51,7 +48,7 @@ export const HOMEKIT_ROLES = [
   'room-thermostat',
   'room-fan',
   'water-thermostat',
-  'ac-heatercooler',
+  'ac-thermostat',
   'ac-fan',
   'sensor-room',
   'sensor-water',
@@ -68,7 +65,7 @@ export const SERVICE_FOR_ROLE: Readonly<Record<HomekitRole, string>> = {
   'room-thermostat': 'Thermostat',
   'room-fan': 'Fanv2',
   'water-thermostat': 'Thermostat',
-  'ac-heatercooler': 'HeaterCooler',
+  'ac-thermostat': 'Thermostat',
   'ac-fan': 'Fanv2',
   'sensor-room': 'TemperatureSensor',
   'sensor-water': 'TemperatureSensor',
@@ -78,6 +75,7 @@ export const SERVICE_FOR_ROLE: Readonly<Record<HomekitRole, string>> = {
 /** Roles that are linked services of another, with the parent they link to. */
 export const PARENT_FOR_ROLE: Readonly<Partial<Record<HomekitRole, HomekitRole>>> = {
   'room-fan': 'room-thermostat',
+  'ac-fan': 'ac-thermostat',
 };
 
 /**
@@ -104,10 +102,11 @@ export const CHARACTERISTIC_PROPERTIES: Readonly<Record<HomekitRole, Record<stri
     CurrentHeatingCoolingState: { validValues: [0, 1] },
     TargetTemperature: { minValue: 40, maxValue: 60, minStep: 10 },
   },
-  'ac-heatercooler': {
-    TargetHeaterCoolerState: { validValues: [2] },
-    CoolingThresholdTemperature: { minValue: 16, maxValue: 30, minStep: 1 },
-    RotationSpeed: { minValue: 0, maxValue: 100, minStep: 25 },
+  // Off or cool on the picker; "current" keeps heat, so a hot or auto run
+  // set at the panel is reported for what it is.
+  'ac-thermostat': {
+    TargetHeatingCoolingState: { validValues: [0, 2] },
+    TargetTemperature: { minValue: 16, maxValue: 30, minStep: 1 },
   },
   'ac-fan': {
     RotationSpeed: { minValue: 0, maxValue: 100, minStep: 25 },
@@ -117,14 +116,10 @@ export const CHARACTERISTIC_PROPERTIES: Readonly<Record<HomekitRole, Record<stri
   'sensor-ac': { StatusActive: true, StatusFault: true },
 };
 
-// HAP values, from hap-nodejs's definitions. A trap: HeaterCooler's target
-// states are 0 auto, 1 heat, 2 cool, and its "current" has an idle at 1.
+// HAP values, from hap-nodejs's definitions.
 const THERMOSTAT_OFF = 0;
 const THERMOSTAT_HEAT = 1;
-const HC_COOL = 2;
-const HC_INACTIVE = 0;
-const HC_HEATING = 2;
-const HC_COOLING = 3;
+const THERMOSTAT_COOL = 2;
 const INACTIVE = 0;
 const ACTIVE = 1;
 
@@ -254,20 +249,22 @@ export function toCharacteristics(
       break;
     }
 
-    case 'ac-heatercooler': {
+    case 'ac-thermostat': {
       const conditioning = control.ac.on === true && control.ac.mode !== 'vent';
-      out.Active = conditioning ? ACTIVE : INACTIVE;
-      // Cool is the one value the picker has; hot and auto from the panel show as it.
-      out.TargetHeaterCoolerState = HC_COOL;
-      out.CoolingThresholdTemperature = Math.round(control.ac.target ?? m.acTarget ?? 22);
-      const target = out.CoolingThresholdTemperature;
-      if (!conditioning) out.CurrentHeaterCoolerState = HC_INACTIVE;
-      else if (control.ac.mode === 'hot') out.CurrentHeaterCoolerState = HC_HEATING;
-      else if (control.ac.mode === 'cool') out.CurrentHeaterCoolerState = HC_COOLING;
+      // Cool is the one value the picker has besides off; hot and auto from
+      // the panel show as it, and "current" says what the unit really does.
+      out.TargetHeatingCoolingState = conditioning ? THERMOSTAT_COOL : THERMOSTAT_OFF;
+      const target = Math.round(control.ac.target ?? m.acTarget ?? 22);
+      out.TargetTemperature = target;
+      if (!conditioning) out.CurrentHeatingCoolingState = THERMOSTAT_OFF;
+      else if (control.ac.mode === 'hot') out.CurrentHeatingCoolingState = THERMOSTAT_HEAT;
+      else if (control.ac.mode === 'cool') out.CurrentHeatingCoolingState = THERMOSTAT_COOL;
       else
-        out.CurrentHeaterCoolerState =
-          control.ac.current !== null && control.ac.current > target ? HC_COOLING : HC_HEATING;
-      out.RotationSpeed = AC_SPEED[m.acFan];
+        out.CurrentHeatingCoolingState =
+          control.ac.current !== null && control.ac.current > target
+            ? THERMOSTAT_COOL
+            : THERMOSTAT_HEAT;
+      out.TemperatureDisplayUnits = 0;
       temp('ac');
       break;
     }
@@ -298,7 +295,7 @@ export function toCharacteristics(
 
 /**
  * What HomeKit asked for. One message may carry several characteristics -
- * switching on in a mode arrives as Active and TargetHeaterCoolerState
+ * switching on at a temperature can arrive as the mode and the temperature
  * together - so they are read as one request.
  */
 export function fromCharacteristics(
@@ -361,28 +358,19 @@ export function fromCharacteristics(
       return { intent: null, memory: m };
     }
 
-    case 'ac-heatercooler': {
-      // The picker only has cool, so its value says nothing; the setpoint
-      // and the fan do. A change while the unit runs keeps the mode it is in,
-      // even hot or auto from the panel; switching on from off is cool.
-      const threshold = num(chars.CoolingThresholdTemperature);
-      if (threshold !== null) m.acTarget = Math.round(threshold);
-      if (speed !== null) {
-        const fan = acFanFromSpeed(speed);
-        if (fan) m.acFan = fan;
-      }
-      if (active === INACTIVE) return { intent: { ac: { on: false } }, memory: m };
+    case 'ac-thermostat': {
+      // Off, or on: cool from off, and a change while the unit runs keeps
+      // the mode it is in, even hot or auto from the panel. The fan speed is
+      // the one last seen running. A temperature on a unit that is off
+      // switches it on, as on the other thermostats.
+      if (targetTemp !== null) m.acTarget = Math.round(targetTemp);
+      if (targetState === THERMOSTAT_OFF) return { intent: { ac: { on: false } }, memory: m };
+      if (targetState === null && targetTemp === null) return { intent: null, memory: m };
       const conditioning = control.ac.on === true && control.ac.mode !== 'vent';
-      if (active === ACTIVE || (conditioning && (threshold !== null || speed !== null))) {
-        const mode: AcModeLabel = conditioning ? (control.ac.mode as AcModeLabel) : 'cool';
-        const ac: NonNullable<Intent['ac']> = { mode, fan: m.acFan };
-        if (m.acTarget !== null) ac.target = m.acTarget;
-        return { intent: { ac }, memory: m };
-      }
-      if (threshold !== null || speed !== null) {
-        return { intent: null, memory: m, note: 'remembered for when it is switched on' };
-      }
-      return { intent: null, memory: m };
+      const mode: AcModeLabel = conditioning ? (control.ac.mode as AcModeLabel) : 'cool';
+      const ac: NonNullable<Intent['ac']> = { mode, fan: m.acFan };
+      if (m.acTarget !== null) ac.target = m.acTarget;
+      return { intent: { ac }, memory: m };
     }
 
     case 'ac-fan': {
@@ -417,7 +405,7 @@ export function homekitReady(role: HomekitRole, control: TrumaControl): boolean 
     case 'room-fan':
     case 'water-thermostat':
       return control.bus.settingsKnown;
-    case 'ac-heatercooler':
+    case 'ac-thermostat':
     case 'ac-fan':
       return control.bus.acKnown;
     case 'sensor-room':

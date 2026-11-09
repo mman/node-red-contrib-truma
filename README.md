@@ -444,16 +444,16 @@ nothing comes back within the revert time, the real values are shown again and t
 Set the bridge on each parent service node where it says `REPLACE-WITH-YOUR-BRIDGE`, set the
 truma node to active, deploy, and pair.
 
-| Role               | HomeKit service      | What it is                                                                           |
-| ------------------ | -------------------- | ------------------------------------------------------------------------------------ |
-| `room-thermostat`  | Thermostat           | Off or heat, 5–30 °C; "heating" only while the room is actually heated               |
-| `room-fan`         | Fanv2, linked        | The heating level as a speed: 33 % eco, 67 % high, 100 % boost; off is heating off   |
-| `water-thermostat` | Thermostat           | Off or heat, a dial of three stops: 40 eco, 50 hot, 60 boost; the boiler temperature |
-| `ac-heatercooler`  | HeaterCooler         | Off or cool, 16–30 °C; fan 25 % night, 50 % low, 75 % mid, 100 % high                |
-| `ac-fan`           | Fanv2, own, optional | Ventilation: the fan with the unit off, at that speed; the example leaves it out     |
-| `sensor-room`      | TemperatureSensor    | Room temperature; inactive while the bus is quiet, fault while the panel shows one   |
-| `sensor-water`     | TemperatureSensor    | Boiler temperature, likewise                                                         |
-| `sensor-ac`        | TemperatureSensor    | The air conditioner's own sensor                                                     |
+| Role               | HomeKit service   | What it is                                                                           |
+| ------------------ | ----------------- | ------------------------------------------------------------------------------------ |
+| `room-thermostat`  | Thermostat        | Off or heat, 5–30 °C; "heating" only while the room is actually heated               |
+| `room-fan`         | Fanv2, linked     | The heating level as a speed: 33 % eco, 67 % high, 100 % boost; off is heating off   |
+| `water-thermostat` | Thermostat        | Off or heat, a dial of three stops: 40 eco, 50 hot, 60 boost; the boiler temperature |
+| `ac-thermostat`    | Thermostat        | Off or cool, 16–30 °C; the unit's own sensor; "current" says what it really does     |
+| `ac-fan`           | Fanv2, linked     | 25 % night, 50 % low, 75 % mid, 100 % high; on its own, ventilation at that speed    |
+| `sensor-room`      | TemperatureSensor | Room temperature; inactive while the bus is quiet, fault while the panel shows one   |
+| `sensor-water`     | TemperatureSensor | Boiler temperature, likewise                                                         |
+| `sensor-ac`        | TemperatureSensor | The air conditioner's own sensor                                                     |
 
 Three plain cards, because HomeKit's mode pickers are Apple's own lists - Off, Heat, Cool, Auto -
 and the one thing an accessory can do to them is leave values out. There is no way to name a
@@ -463,33 +463,31 @@ the heating card as a speed the slider snaps to, and the water's three levels ar
 its dial. The Home app folds a linked fan into its parent's accessory - it is reachable through
 the tile's settings, not on the tile - which is the right place for it. The numbers on that dial are for the eye - on the bus eco is 40 °C, hot is 60 and boost
 is a code, which evenly spaced reads better than 40/60/200. The air conditioner's picker has only
-Cool: hot and auto chosen at the panel show as cool, and a setpoint change then keeps the mode
-the unit is in. Only its cooling threshold is exposed, so Siri has one setpoint to land on, and
-the fan speed is on the card. Ventilation, the fan with the unit off, needs a Fan accessory of its
-own, the optional `ac-fan`, which the example leaves out; it cannot be a linked service, since the
-Home app folds a fan linked to a HeaterCooler into the card and gives it no tile, whatever the
-card carries, where a fan linked to a Thermostat gets one.
+Off and Cool: hot and auto chosen at the panel show as cool, "current" reports heating or cooling
+for what the unit really does, and a setpoint change then keeps the mode the unit is in. Its fan
+is linked under it, as the heating's is: speed while running, ventilation on its own.
 
-A Thermostat rather than a HeaterCooler for the Combi, because Siri can set a Thermostat's
-temperature directly and only a Thermostat has one; the HeaterCooler has two thresholds, and
-"set it to 21" lands on the wrong one often enough to be a known bug in every bridge. The linked
-fan shows inside the air conditioner's accessory in the Home app.
+Thermostats throughout, rather than HomeKit's HeaterCooler for the air conditioner. The heater has
+one setpoint per appliance, and so has a Thermostat, so "set it to 21" over Siri lands on it; the
+HeaterCooler has two thresholds, and the same sentence lands on the wrong one often enough to be a
+known bug in every bridge. And the Home app folds a fan linked to a HeaterCooler into the card and
+gives it no tile, where a fan linked to a Thermostat is there under the tile's settings.
 
 Each service node needs its **Characteristic Properties**, which limit the Home app to what the
 heater can do; the example has them filled in, and each `truma homekit` node shows its own with a
 Copy button. For the record:
 
-| Role               | Characteristic Properties                                                                                                                                                            |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `room-thermostat`  | `{"TargetHeatingCoolingState":{"validValues":[0,1]},"CurrentHeatingCoolingState":{"validValues":[0,1]},"TargetTemperature":{"minValue":5,"maxValue":30,"minStep":1}}`                |
-| `room-fan`         | `{"RotationSpeed":{"minValue":0,"maxValue":100,"minStep":1}}`                                                                                                                        |
-| `water-thermostat` | `{"TargetHeatingCoolingState":{"validValues":[0,1]},"CurrentHeatingCoolingState":{"validValues":[0,1]},"TargetTemperature":{"minValue":40,"maxValue":60,"minStep":10}}`              |
-| `ac-heatercooler`  | `{"TargetHeaterCoolerState":{"validValues":[2]},"CoolingThresholdTemperature":{"minValue":16,"maxValue":30,"minStep":1},"RotationSpeed":{"minValue":0,"maxValue":100,"minStep":25}}` |
-| `ac-fan`           | `{"RotationSpeed":{"minValue":0,"maxValue":100,"minStep":25}}`                                                                                                                       |
-| `sensor-*`         | `{"StatusActive":true,"StatusFault":true}`                                                                                                                                           |
+| Role               | Characteristic Properties                                                                                                                                               |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `room-thermostat`  | `{"TargetHeatingCoolingState":{"validValues":[0,1]},"CurrentHeatingCoolingState":{"validValues":[0,1]},"TargetTemperature":{"minValue":5,"maxValue":30,"minStep":1}}`   |
+| `room-fan`         | `{"RotationSpeed":{"minValue":0,"maxValue":100,"minStep":1}}`                                                                                                           |
+| `water-thermostat` | `{"TargetHeatingCoolingState":{"validValues":[0,1]},"CurrentHeatingCoolingState":{"validValues":[0,1]},"TargetTemperature":{"minValue":40,"maxValue":60,"minStep":10}}` |
+| `ac-thermostat`    | `{"TargetHeatingCoolingState":{"validValues":[0,2]},"TargetTemperature":{"minValue":16,"maxValue":30,"minStep":1}}`                                                     |
+| `ac-fan`           | `{"RotationSpeed":{"minValue":0,"maxValue":100,"minStep":25}}`                                                                                                          |
+| `sensor-*`         | `{"StatusActive":true,"StatusFault":true}`                                                                                                                              |
 
-The linked role's service node (the heating fan) is not a parent, has no bridge, and names the
-parent role's service node as its parent service - the same arrangement as a door with a lock. Only messages
+The linked roles' service nodes (the two fans) are not parents, have no bridge, and name the
+parent role's service node as their parent service - the same arrangement as a door with a lock. Only messages
 that came from the Home app or a hub are acted on (they carry `msg.hap.session`); the "accept
 unsessioned" option lets an inject node drive an adapter for testing.
 
@@ -497,7 +495,7 @@ unsessioned" option lets an inject node drive an adapter for testing.
 
 ```
 [… @Hot Water@Target Temperature] characteristic was supplied illegal value: number 10 exceeded minimum of 40
-[… @Air Conditioner@Cooling Threshold Temperature] … number 10 exceeded minimum of 16
+[… @Air Conditioner@Target Temperature] … number 10 exceeded minimum of 16
 ```
 
 Both are HAP checking a characteristic's _existing default_ against the narrower range the
