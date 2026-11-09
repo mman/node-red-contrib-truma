@@ -101,7 +101,7 @@ describe('examples/homekit.json', () => {
     }
   });
 
-  it('links the fans to their parents, and the rest to the bridge', () => {
+  it('links the heating fan to its thermostat, and the rest to the bridge', () => {
     for (const a of adapters) {
       const role = a.role as (typeof HOMEKIT_ROLES)[number];
       const svc = byId.get(a.wires![0]![0]!)!;

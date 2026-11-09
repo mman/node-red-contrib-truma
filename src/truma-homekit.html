@@ -24,7 +24,7 @@
         ['room-fan', 'Heating — Fan, linked: the level, 33 % eco / 67 % high / 100 % boost'],
         ['water-thermostat', 'Hot water — Thermostat (off/heat, 40 eco / 50 hot / 60 boost)'],
         ['ac-heatercooler', 'AC — Heater Cooler (off/cool, 16–30 °C)'],
-        ['ac-fan', 'AC — Fan, linked: ventilation and fan speed'],
+        ['ac-fan', 'AC — Fan, its own accessory: ventilation and fan speed'],
         ['sensor-room', 'Sensor — room temperature'],
         ['sensor-water', 'Sensor — water temperature'],
         ['sensor-ac', 'Sensor — air conditioner temperature'],
@@ -159,10 +159,11 @@
       chosen at the panel, they show as cool, and a setpoint change then keeps the mode the unit is
       in.
     </dd>
-    <dt>ac-fan <span class="property-type">Fanv2, linked</span></dt>
+    <dt>ac-fan <span class="property-type">Fanv2, its own accessory</span></dt>
     <dd>
       25 % night / 50 % low / 75 % mid / 100 % high. On its own, ventilation at that speed; with the
-      unit running, its fan speed. Under the AC tile's settings, like the heating's.
+      unit running, its fan speed. A tile of its own: the Home app folds a fan linked to a Heater
+      Cooler into the card and gives it no tile, where a fan linked to a Thermostat gets one.
     </dd>
     <dt>
       sensor-room, sensor-water, sensor-ac <span class="property-type">TemperatureSensor</span>
@@ -176,8 +177,9 @@
   <h3>Setting up the service nodes</h3>
   <p>
     Each role's node shows the <b>Characteristic Properties</b> JSON to paste into its service node,
-    with a Copy button. For the linked roles set the service node to <i>not</i> be a parent, leave
-    its bridge empty, and choose the parent role's service node as its parent service.
+    with a Copy button. For the linked role (the heating fan) set the service node to <i>not</i> be
+    a parent, leave its bridge empty, and choose the parent role's service node as its parent
+    service.
   </p>
 
   <h3>Behaviour</h3>

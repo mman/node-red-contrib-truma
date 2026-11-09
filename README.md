@@ -450,7 +450,7 @@ truma node to active, deploy, and pair.
 | `room-fan`         | Fanv2, linked     | The heating level as a speed: 33 % eco, 67 % high, 100 % boost; off is heating off   |
 | `water-thermostat` | Thermostat        | Off or heat, a dial of three stops: 40 eco, 50 hot, 60 boost; the boiler temperature |
 | `ac-heatercooler`  | HeaterCooler      | Off or cool, 16–30 °C; the fan is the linked fan's                                   |
-| `ac-fan`           | Fanv2, linked     | 25 % night, 50 % low, 75 % mid, 100 % high; on its own, ventilation at that speed    |
+| `ac-fan`           | Fanv2, own        | 25 % night, 50 % low, 75 % mid, 100 % high; on its own, ventilation at that speed    |
 | `sensor-room`      | TemperatureSensor | Room temperature; inactive while the bus is quiet, fault while the panel shows one   |
 | `sensor-water`     | TemperatureSensor | Boiler temperature, likewise                                                         |
 | `sensor-ac`        | TemperatureSensor | The air conditioner's own sensor                                                     |
@@ -464,10 +464,12 @@ its dial. The Home app folds a linked fan into its parent's accessory - it is re
 the tile's settings, not on the tile - which is the right place for it. The numbers on that dial are for the eye - on the bus eco is 40 °C, hot is 60 and boost
 is a code, which evenly spaced reads better than 40/60/200. The air conditioner's picker has only
 Cool: hot and auto chosen at the panel show as cool, and a setpoint change then keeps the mode
-the unit is in. Only its cooling threshold is exposed, so Siri has one setpoint to land on, and
-its card carries no fan speed of its own: with one, the Home app treats the linked fan as part of
-the card and gives it no tile, so the fan - speed while running, ventilation on its own - is the
-linked fan alone, under the tile's settings like the heating's.
+the unit is in. Only its cooling threshold is exposed, so Siri has one setpoint to land on. Its fan
+
+- speed while running, ventilation on its own - is an accessory of its own, not a linked service:
+  the Home app folds a fan linked to a HeaterCooler into the card and gives it no tile, whatever the
+  card carries, where a fan linked to a Thermostat gets one. The card carries no fan speed, so the
+  fan is in one place.
 
 A Thermostat rather than a HeaterCooler for the Combi, because Siri can set a Thermostat's
 temperature directly and only a Thermostat has one; the HeaterCooler has two thresholds, and
@@ -487,8 +489,8 @@ Copy button. For the record:
 | `ac-fan`           | `{"RotationSpeed":{"minValue":0,"maxValue":100,"minStep":25}}`                                                                                                          |
 | `sensor-*`         | `{"StatusActive":true,"StatusFault":true}`                                                                                                                              |
 
-The linked roles' service nodes are not parents, have no bridge, and name the parent role's
-service node as their parent service - the same arrangement as a door with a lock. Only messages
+The linked role's service node (the heating fan) is not a parent, has no bridge, and names the
+parent role's service node as its parent service - the same arrangement as a door with a lock. Only messages
 that came from the Home app or a hub are acted on (they carry `msg.hap.session`); the "accept
 unsessioned" option lets an inject node drive an adapter for testing.
 

@@ -17,12 +17,14 @@
  *   water   Thermostat, off or heat, with a dial of three: 40 eco, 50 hot,
  *           60 boost. Boost has no temperature on the bus (it is coded 200),
  *           so the dial's numbers are for the eye, evenly spaced.
- *   ac      HeaterCooler, off or cool, 16-30 °C, and a linked Fan for the
- *           speed, which on its own is ventilation. The card carries no fan
- *           speed of its own: with one, the Home app treats the linked fan
- *           as part of the card and gives it no tile. Hot and auto are left
- *           out of the picker; set at the panel, they show as cool, since
- *           there is nothing else to show them as.
+ *   ac      HeaterCooler, off or cool, 16-30 °C, and a Fan of its own for
+ *           the speed, which on its own is ventilation. Its own accessory,
+ *           not a linked service: the Home app folds a fan linked to a
+ *           HeaterCooler into the card and gives it no tile (a fan linked to
+ *           a Thermostat does get one). The card carries no fan speed, so
+ *           the fan is in one place. Hot and auto are left out of the
+ *           picker; set at the panel, they show as cool, since there is
+ *           nothing else to show them as.
  *   sensors three TemperatureSensors, for the room, the boiler and the air
  *           conditioner's own sensor.
  *
@@ -76,7 +78,6 @@ export const SERVICE_FOR_ROLE: Readonly<Record<HomekitRole, string>> = {
 /** Roles that are linked services of another, with the parent they link to. */
 export const PARENT_FOR_ROLE: Readonly<Partial<Record<HomekitRole, HomekitRole>>> = {
   'room-fan': 'room-thermostat',
-  'ac-fan': 'ac-heatercooler',
 };
 
 /**

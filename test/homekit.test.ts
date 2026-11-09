@@ -70,7 +70,9 @@ describe('the HomeKit layout', () => {
   it('names a real service for every role, and links the extras to a parent', () => {
     for (const role of HOMEKIT_ROLES)
       expect(SERVICE_CHARACTERISTICS[SERVICE_FOR_ROLE[role]]).toBeDefined();
-    expect(PARENT_FOR_ROLE).toEqual({ 'room-fan': 'room-thermostat', 'ac-fan': 'ac-heatercooler' });
+    // The AC fan is an accessory of its own: the Home app gives a fan linked
+    // to a HeaterCooler no tile, where one linked to a Thermostat gets one.
+    expect(PARENT_FOR_ROLE).toEqual({ 'room-fan': 'room-thermostat' });
   });
 
   it('only ever sends characteristics its service has, and configures only those', () => {
