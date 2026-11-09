@@ -39,7 +39,14 @@ import {
   type TrumaCommandInput,
 } from './truma/command.js';
 import { deriveControl, type PendingCommand } from './truma/control.js';
-import { INTENT_EXAMPLE, parseIntent, toCommandInput, type Intent } from './truma/intent.js';
+import {
+  INTENT_EXAMPLE,
+  parseIntent,
+  parseRemember,
+  toCommandInput,
+  type Intent,
+  type RememberRequest,
+} from './truma/intent.js';
 import { COMMAND_TIMEOUT_MS, type CommandPhase } from './truma/slave.js';
 import { diffState, emptyState, summarise, type TrumaState } from './truma/state.js';
 import { GUARD_LISTEN_MS } from './worker-core.js';
@@ -181,6 +188,7 @@ export type InputRequest =
   | { kind: 'get' }
   | { kind: 'enable-tx' }
   | { kind: 'command'; intent: Intent }
+  | { kind: 'remember'; remember: RememberRequest }
   | { kind: 'invalid'; error: string };
 
 export function parseInput(payload: unknown): InputRequest {
@@ -206,6 +214,10 @@ export function parseInput(payload: unknown): InputRequest {
     if (obj.command === 'get' || obj.command === 'state') return { kind: 'get' };
     if (obj.command === 'enable-tx') return { kind: 'enable-tx' };
     return { kind: 'invalid', error: `unknown command "${obj.command}"` };
+  }
+  if (obj.remember !== undefined) {
+    const r = parseRemember(obj.remember);
+    return r.ok ? { kind: 'remember', remember: r.remember } : { kind: 'invalid', error: r.error };
   }
   const parsed = parseIntent(obj);
   return parsed.ok
@@ -274,6 +286,23 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
      * is pending - normally one at most, since the slave holds one command.
      */
     const commandOrigins = new Map<string, CommandOrigin>();
+    /**
+     * The next setpoints, published as the control view's `nextTarget`: the
+     * last one a UI chose while the appliance was off, or the last one the
+     * heater reported - whichever came later. The Aventa reports a target
+     * while off, so only a *change* in what is reported counts, else a
+     * repeat of the same frame would keep overwriting what a UI chose.
+     */
+    const remembered: { heating: number | null; ac: number | null } = { heating: null, ac: null };
+    const reported: { heating: number | null; ac: number | null } = { heating: null, ac: null };
+    const noteReported = () => {
+      const room = state.meta.settingsKnown ? state.settings.targetTempRoom : null;
+      if (room !== null && room > 0 && room !== reported.heating) remembered.heating = room;
+      reported.heating = room;
+      const ac = state.ac.targetTemp;
+      if (ac !== null && ac > 0 && ac !== reported.ac) remembered.ac = ac;
+      reported.ac = ac;
+    };
 
     // Persistence: what we knew last time, and when.
     const persistPath = settings.persist
@@ -379,6 +408,7 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
           mode: settings.effectiveMode,
           persistedAgeMs,
           pending: pendingCommand(),
+          remembered: (noteReported(), remembered),
         }),
       };
     };
@@ -748,6 +778,14 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
             return;
           }
           client.send({ type: 'enable-tx' });
+          done();
+          return;
+        case 'remember':
+          // Not a command: nothing goes to the bus, no verdict. The control
+          // view changes, so it goes out, and every adapter sees it.
+          if (request.remember.heating) remembered.heating = request.remember.heating.target;
+          if (request.remember.ac) remembered.ac = request.remember.ac.target;
+          scheduleEmit();
           done();
           return;
         case 'command': {

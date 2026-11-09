@@ -182,6 +182,14 @@ describe('room fan (the heating level)', () => {
     ).toBe(100);
   });
 
+  it('switches on at the next target the node holds', () => {
+    const next = { ...idle, heating: { ...idle.heating, nextTarget: 23 } };
+    expect(out('room-thermostat', next).out.TargetTemperature).toBe(23);
+    expect(ask('room-fan', { Active: 1 }, next).intent).toEqual({
+      heating: { on: true, target: 23 },
+    });
+  });
+
   it('turns a speed into a level, snapping to the three the heater has', () => {
     for (const [speed, mode] of [
       [10, 'eco'],

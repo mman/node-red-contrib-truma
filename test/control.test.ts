@@ -15,13 +15,21 @@ describe('deriveControl on the real captures', () => {
       persistedAgeMs: null,
       pending: null,
     });
-    expect(c.heating).toEqual({ on: null, mode: null, target: null, current: null, active: null });
+    expect(c.heating).toEqual({
+      on: null,
+      mode: null,
+      target: null,
+      nextTarget: null,
+      current: null,
+      active: null,
+    });
     expect(c.water).toEqual({ mode: null, target: null, current: null, active: null });
     expect(c.ac).toEqual({
       on: null,
       mode: null,
       fan: null,
       target: null,
+      nextTarget: null,
       current: null,
       active: null,
     });

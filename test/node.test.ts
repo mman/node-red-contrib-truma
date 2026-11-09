@@ -456,6 +456,22 @@ describe('parseInput', () => {
     });
   });
 
+  it('takes a setpoint to remember, which is not a command', () => {
+    expect(parseInput({ remember: { heating: { target: 23 } } })).toEqual({
+      kind: 'remember',
+      remember: { heating: { target: 23 } },
+    });
+    expect(parseInput({ remember: { ac: { target: 24.4 } } })).toEqual({
+      kind: 'remember',
+      remember: { ac: { target: 24 } },
+    });
+    expect(parseInput({ remember: { heating: { target: 3 } } })).toMatchObject({
+      kind: 'invalid',
+      error: expect.stringContaining('5 to 30'),
+    });
+    expect(parseInput({ remember: {} })).toMatchObject({ kind: 'invalid' });
+  });
+
   it('refuses anything it does not understand, with a reason', () => {
     expect(parseInput('warmer')).toMatchObject({
       kind: 'invalid',

@@ -195,14 +195,20 @@ const round1 = (v: number) => Math.round(v * 10) / 10;
 /** Remember what the control view says, where it says anything. */
 function learn(control: TrumaControl, memory: HomekitMemory): HomekitMemory {
   const m: HomekitMemory = { ...memory, temps: { ...memory.temps } };
-  if (control.heating.target !== null) m.roomTarget = control.heating.target;
+  // The running target first, then what the node holds as the next one -
+  // which a slider on any UI may have chosen while the appliance was off.
+  m.roomTarget = control.heating.target ?? control.heating.nextTarget ?? m.roomTarget;
   if (control.water.mode !== null && control.water.mode !== 'off')
     m.waterOnMode = control.water.mode;
   // Only while running: switched off, frame 0x17 reports `low` whatever the
   // fan was, and the last speed actually chosen is the better memory.
   if (control.ac.on && control.ac.fan && control.ac.fan in AC_SPEED)
     m.acFan = control.ac.fan as AcFanLabel;
-  if (control.ac.target !== null) m.acTarget = control.ac.target;
+  m.acTarget =
+    (control.ac.on ? control.ac.target : null) ??
+    control.ac.nextTarget ??
+    control.ac.target ??
+    m.acTarget;
   if (control.heating.current !== null) m.temps.room = control.heating.current;
   if (control.water.current !== null) m.temps.water = control.water.current;
   if (control.ac.current !== null) m.temps.ac = control.ac.current;
@@ -226,9 +232,7 @@ export function toCharacteristics(
     case 'room-thermostat':
       out.TargetHeatingCoolingState = control.heating.on ? THERMOSTAT_HEAT : THERMOSTAT_OFF;
       out.CurrentHeatingCoolingState = control.heating.active ? THERMOSTAT_HEAT : THERMOSTAT_OFF;
-      out.TargetTemperature = Math.round(
-        control.heating.target ?? m.roomTarget ?? options.defaultTarget,
-      );
+      out.TargetTemperature = Math.round(m.roomTarget ?? options.defaultTarget);
       out.TemperatureDisplayUnits = 0;
       temp('room');
       break;
@@ -254,7 +258,7 @@ export function toCharacteristics(
       // Cool is the one value the picker has besides off; hot and auto from
       // the panel show as it, and "current" says what the unit really does.
       out.TargetHeatingCoolingState = conditioning ? THERMOSTAT_COOL : THERMOSTAT_OFF;
-      const target = Math.round(control.ac.target ?? m.acTarget ?? 22);
+      const target = Math.round(m.acTarget ?? 22);
       out.TargetTemperature = target;
       if (!conditioning) out.CurrentHeatingCoolingState = THERMOSTAT_OFF;
       else if (control.ac.mode === 'hot') out.CurrentHeatingCoolingState = THERMOSTAT_HEAT;

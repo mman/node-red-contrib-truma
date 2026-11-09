@@ -234,7 +234,11 @@ Drag in the **truma** node, set the serial port, and deploy.
 
 An empty payload, `"get"` or `{ "command": "get" }` makes the node emit the current state
 immediately, for polling it from a flow rather than waiting for a change. In active mode an
-object changes settings - see [Controlling the heater](#controlling-the-heater). Anything else is
+object changes settings - see [Controlling the heater](#controlling-the-heater).
+`{ "remember": { "heating": { "target": 23 } } }` (or `"ac"`) is not a command: it sets the
+setpoint the next switch-on will use, which the state carries as `control.heating.nextTarget`
+and `control.ac.nextTarget`, so that every adapter switches on at the same temperature whichever
+UI chose it; the node also keeps these up to date from what the heater reports. Anything else is
 refused on the input with a reason, and never reaches the bus.
 
 ### Outputs
@@ -564,7 +568,9 @@ two toggles only ever repeated that, which is why the example no longer has them
 and three sensors, not eight.
 
 **The setpoint sliders never switch anything.** While an appliance is off, its slider sets what the
-level control will switch on at; while it is on, the slider changes the setpoint. Switching on and
+level control will switch on at - through the truma node, which holds it as the `nextTarget` for
+every adapter, so a temperature chosen on the GX is what a tap on the Home app's fan starts at,
+and the other way round; while it is on, the slider changes the setpoint. Switching on and
 off is the level control's alone - a slider that could switch the heating on would take the air
 conditioner down with it, by the policy, from a nudge.
 

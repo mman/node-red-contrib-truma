@@ -38,6 +38,40 @@ export interface Intent {
 
 export type ParsedIntent = { ok: true; intent: Intent } | { ok: false; error: string };
 
+/**
+ * Not a command: a setpoint chosen while the appliance is off, for the truma
+ * node to hold and publish as the control view's `nextTarget`, so that every
+ * adapter switches on at it. Nothing goes to the bus and nothing waits on a
+ * verdict. `{ "remember": { "heating": { "target": 23 } } }` on the input.
+ */
+export interface RememberRequest {
+  heating?: { target: number };
+  ac?: { target: number };
+}
+
+export function parseRemember(
+  value: unknown,
+): { ok: true; remember: RememberRequest } | { ok: false; error: string } {
+  if (typeof value !== 'object' || value === null) {
+    return { ok: false, error: 'remember must be an object such as {"heating":{"target":23}}' };
+  }
+  const v = value as Record<string, unknown>;
+  const out: RememberRequest = {};
+  const take = (key: 'heating' | 'ac', min: number, max: number) => {
+    if (v[key] === undefined) return null;
+    const t = (v[key] as { target?: unknown } | null)?.target;
+    if (typeof t !== 'number' || !Number.isFinite(t) || t < min || t > max) {
+      return `remember.${key}.target must be a number from ${min} to ${max}`;
+    }
+    out[key] = { target: Math.round(t) };
+    return null;
+  };
+  const error = take('heating', 5, 30) ?? take('ac', 16, 30);
+  if (error) return { ok: false, error };
+  if (!out.heating && !out.ac) return { ok: false, error: 'remember names neither heating nor ac' };
+  return { ok: true, remember: out };
+}
+
 export const HEATING_MODES: readonly HeatingModeLabel[] = ['off', 'eco', 'high', 'boost'];
 export const WATER_MODES: readonly WaterLabel[] = ['off', 'eco', 'hot', 'boost'];
 export const AC_MODES: readonly AcModeLabel[] = ['off', 'vent', 'cool', 'hot', 'auto'];

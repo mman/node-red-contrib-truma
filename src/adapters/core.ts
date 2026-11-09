@@ -21,7 +21,7 @@
  */
 
 import { projectIntent, type TrumaControl } from '../truma/control.js';
-import type { Intent } from '../truma/intent.js';
+import type { Intent, RememberRequest } from '../truma/intent.js';
 
 /** What an adapter puts out: a flat record of values the other side understands. */
 export type OutValues = Record<string, number | boolean>;
@@ -86,7 +86,7 @@ export interface AdapterMapping<I, M> {
     message: I,
     control: TrumaControl,
     memory: M,
-  ): { intent: Intent | null; memory: M; note?: string };
+  ): { intent: Intent | null; memory: M; note?: string; remember?: RememberRequest };
   /** True when the inbound message is our own output coming back. */
   /**
    * Whether this message is only the integration repeating what we sent.
@@ -108,6 +108,8 @@ export interface StepResult<M> {
   intent: Intent | null;
   /** The sequence number of that intent, to recognise its verdict later. */
   seq: number | null;
+  /** A setpoint for the truma node to hold - not a command, nothing to wait on. */
+  remember: RememberRequest | null;
   /** Something worth showing or logging. */
   note: string | null;
 }
@@ -164,6 +166,7 @@ export function step<I, M>(
     emit: null,
     intent: null,
     seq: null,
+    remember: null,
     note,
   });
 
@@ -195,6 +198,7 @@ export function step<I, M>(
       emit,
       intent,
       seq,
+      remember: null,
       note,
     };
   };
@@ -223,7 +227,9 @@ export function step<I, M>(
       if (mapping.echo(input.message, s.lastOut, recent)) return none(s);
       const read = mapping.fromIn(input.message, control, s.memory);
       const withMemory = { ...s, memory: read.memory };
-      if (!read.intent) return refresh(withMemory, read.note ?? null);
+      if (!read.intent) {
+        return { ...refresh(withMemory, read.note ?? null), remember: read.remember ?? null };
+      }
       // A loop breaker. Nothing a person does moves one control this often,
       // and a heater takes tens of seconds per command, so this can only be
       // the integration and this node talking to each other.

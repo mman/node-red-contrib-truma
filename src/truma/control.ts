@@ -54,6 +54,12 @@ export interface TrumaControl {
     mode: HeatingModeLabel | null;
     /** °C; null when off or unknown - `on` tells which. */
     target: number | null;
+    /**
+     * The setpoint switching on will use: the last one a UI chose while the
+     * heating was off, else the last one it ran at. Held by the truma node,
+     * so every adapter switches on at the same temperature.
+     */
+    nextTarget: number | null;
     current: number | null;
     /** The room is being heated right now. */
     active: boolean | null;
@@ -72,6 +78,8 @@ export interface TrumaControl {
     mode: AcModeLabel | null;
     fan: AcFan | null;
     target: number | null;
+    /** As for the heating; the Aventa reports a target while off, this may differ from it. */
+    nextTarget: number | null;
     /** The air conditioner's own sensor. */
     current: number | null;
     /** No better signal than `on` is decoded yet. */
@@ -108,6 +116,8 @@ export interface ControlInputs {
   mode: ControlMode;
   persistedAgeMs: number | null;
   pending: PendingCommand | null;
+  /** What the node holds as the next setpoints; see TrumaControl.heating.nextTarget. */
+  remembered?: { heating: number | null; ac: number | null };
 }
 
 /** The boiler status codes that mean "heating" rather than "done". */
@@ -150,6 +160,7 @@ export function deriveControl(inputs: ControlInputs): TrumaControl {
       on: heatingMode === null ? null : heatingMode !== 'off',
       mode: heatingMode,
       target: known ? settings.targetTempRoom : null,
+      nextTarget: inputs.remembered?.heating ?? null,
       current: settings.currentTempRoom ?? display.currentTempRoom,
       active:
         display.cpPlusDisplayStatus === null
@@ -170,6 +181,7 @@ export function deriveControl(inputs: ControlInputs): TrumaControl {
       mode: acMode,
       fan: labelIn(ac.fanSpeed, AC_FANS_SEEN),
       target: ac.targetTemp,
+      nextTarget: inputs.remembered?.ac ?? null,
       current: ac.ambientTemp,
       active: acMode === null ? null : acMode !== 'off',
     },

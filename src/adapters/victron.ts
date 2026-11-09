@@ -32,7 +32,7 @@
 
 import type { AcFanLabel, AcModeLabel, HeatingModeLabel, WaterLabel } from '../truma/command.js';
 import type { TrumaControl } from '../truma/control.js';
-import type { Intent } from '../truma/intent.js';
+import type { Intent, RememberRequest } from '../truma/intent.js';
 import { sameAsLastOut, type AdapterMapping, type OutValues } from './core.js';
 
 export const VICTRON_ROLES = [
@@ -217,8 +217,14 @@ const round1 = (v: number) => Math.round(v * 10) / 10;
 
 function learn(control: TrumaControl, memory: VictronMemory): VictronMemory {
   const m = { ...memory };
-  if (control.heating.target !== null) m.roomTarget = control.heating.target;
-  if (control.ac.target !== null) m.acTarget = control.ac.target;
+  // The running target first, then what the node holds as the next one -
+  // which a slider on any UI may have chosen while the appliance was off.
+  m.roomTarget = control.heating.target ?? control.heating.nextTarget ?? m.roomTarget;
+  m.acTarget =
+    (control.ac.on ? control.ac.target : null) ??
+    control.ac.nextTarget ??
+    control.ac.target ??
+    m.acTarget;
   if (control.heating.mode && control.heating.mode !== 'off') m.heatingLevel = control.heating.mode;
   if (control.water.mode && control.water.mode !== 'off') m.waterLevel = control.water.mode;
   if (control.ac.mode && control.ac.mode !== 'off') m.acMode = control.ac.mode;
@@ -264,7 +270,7 @@ export function toDbus(
     case 'heater-setpoint':
       // Shown whether the heating is on or off: off, it is the temperature
       // switching on would use.
-      dimming(Math.round(control.heating.target ?? m.roomTarget ?? options.defaultTarget));
+      dimming(Math.round(m.roomTarget ?? options.defaultTarget));
       measurement(control.heating.current);
       break;
     case 'water-mode':
@@ -284,7 +290,7 @@ export function toDbus(
       stepped(control.ac.on, AC_FANS, m.acFan);
       break;
     case 'ac-setpoint':
-      dimming(Math.round(control.ac.target ?? m.acTarget ?? options.defaultAcTarget));
+      dimming(Math.round(m.acTarget ?? options.defaultAcTarget));
       measurement(control.ac.current);
       break;
     case 'temp-room':
@@ -307,7 +313,7 @@ export function fromDbus(
   control: TrumaControl,
   memory: VictronMemory,
   options: VictronOptions,
-): { intent: Intent | null; memory: VictronMemory; note?: string } {
+): { intent: Intent | null; memory: VictronMemory; note?: string; remember?: RememberRequest } {
   const m = learn(control, memory);
   const path = String(msg.source_path);
   const value = num(msg.payload);
@@ -355,7 +361,14 @@ export function fromDbus(
     case 'heater-setpoint':
       if (!isDimming) return { intent: null, memory: m };
       m.roomTarget = index;
-      if (!control.heating.on) return { intent: null, memory: m, note: `remembered ${index} °C` };
+      // Off: the node holds it as the next target, for every adapter.
+      if (!control.heating.on)
+        return {
+          intent: null,
+          memory: m,
+          remember: { heating: { target: index } },
+          note: `remembered ${index} °C`,
+        };
       return { intent: { heating: { target: index } }, memory: m };
     case 'water-mode': {
       if (isState)
@@ -408,7 +421,12 @@ export function fromDbus(
       if (!isDimming) return { intent: null, memory: m };
       m.acTarget = index;
       if (!control.ac.on || control.ac.mode === 'vent')
-        return { intent: null, memory: m, note: `remembered ${index} °C` };
+        return {
+          intent: null,
+          memory: m,
+          remember: { ac: { target: index } },
+          note: `remembered ${index} °C`,
+        };
       return { intent: { ac: { target: index } }, memory: m };
     case 'temp-room':
     case 'temp-water':

@@ -143,6 +143,7 @@ export function registerTrumaVictron(RED: NodeAPI): void {
           { topic: 'truma/intent', payload: r.intent, [TAG]: { node: node.id, seq: r.seq } },
         ]);
       }
+      if (r.remember) send([null, { topic: 'truma/remember', payload: { remember: r.remember } }]);
       if (r.note) {
         if (r.note.startsWith('reverted')) {
           note = r.note;

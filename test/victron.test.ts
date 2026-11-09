@@ -147,18 +147,40 @@ describe('heater controls', () => {
   });
 
   it('change the setpoint of a running heater, and only remember it for one that is off', () => {
-    // The slider never switches anything: off, it sets what the level
-    // control will switch on at, and shows it.
+    // The slider never switches anything: off, it hands the value to the
+    // truma node to hold as the next target, and shows it.
     const r = ask('heater-setpoint', 'Dimming', 19, idle);
     expect(r.intent).toBeNull();
+    expect(r.remember).toEqual({ heating: { target: 19 } });
     expect(r.note).toContain('19');
     expect(out('heater-setpoint', idle, r.memory)[D]).toBe(19);
-    expect(ask('heater-mode', 'Dimming', 1, idle, r.memory).intent).toEqual({
-      heating: { mode: 'eco', target: 19 },
-    });
     expect(ask('heater-setpoint', 'Dimming', 22.6, heating).intent).toEqual({
       heating: { target: 23 },
     });
+    const a = ask('ac-setpoint', 'Dimming', 24, idle);
+    expect(a.intent).toBeNull();
+    expect(a.remember).toEqual({ ac: { target: 24 } });
+  });
+
+  it('switch on at the next target the node holds, whichever UI chose it', () => {
+    // What went wrong at the real heater: the slider's adapter remembered 23,
+    // the level control's adapter - another node, another memory - switched
+    // on at 20. The node now publishes the next target to every adapter.
+    const next = { ...idle, heating: { ...idle.heating, nextTarget: 23 } };
+    expect(out('heater-setpoint', next)[D]).toBe(23);
+    expect(ask('heater-mode', 'Dimming', 2, next).intent).toEqual({
+      heating: { mode: 'high', target: 23 },
+    });
+    // The Aventa reports a target while off; what the node holds wins over it.
+    const acNext = { ...idle, ac: { ...idle.ac, nextTarget: 26 } };
+    expect(out('ac-setpoint', acNext)[D]).toBe(26);
+    expect(ask('ac-mode', 'Dimming', 2, acNext).intent).toEqual({
+      ac: { mode: 'cool', fan: 'low', target: 26 },
+    });
+    // Running, the real target is what counts.
+    expect(
+      out('heater-setpoint', { ...heating, heating: { ...heating.heating, nextTarget: 23 } })[D],
+    ).toBe(21);
   });
 });
 
