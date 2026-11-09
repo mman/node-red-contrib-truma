@@ -11,6 +11,12 @@ import {
   toCharacteristics,
   type HomekitRole,
 } from '../src/adapters/homekit.js';
+import { initialState, step, type AdapterInput, type AdapterState } from '../src/adapters/core.js';
+import {
+  homekitMapping,
+  type Characteristics,
+  type HomekitMemory,
+} from '../src/adapters/homekit.js';
 import { projectIntent, type TrumaControl } from '../src/truma/control.js';
 import type { Intent } from '../src/truma/intent.js';
 import { controlSteps, finalControl } from './control-fixtures.js';
@@ -353,6 +359,44 @@ describe('temperature sensors', () => {
 
   it('never ask anything of the bus', () => {
     expect(ask('sensor-room', { CurrentTemperature: 30 }, idle).intent).toBeNull();
+  });
+});
+
+describe('through the adapter core, refused', () => {
+  // What Martin saw in passive mode: Heat, refused, reverted; then 60,
+  // refused, and the dial stuck at 60 - the level the request had taught
+  // the memory, shown on the off thermostat's dial. Both must go back.
+  const loop = (role: HomekitRole) => {
+    const mapping = homekitMapping(role, options);
+    let s: AdapterState<HomekitMemory> = initialState(initialMemory());
+    return (input: AdapterInput<Characteristics>) => {
+      const r = step(s, input, mapping, { revertAfterMs: 240_000 });
+      s = r.state;
+      return r;
+    };
+  };
+  const refused = { kind: 'verdict', ok: false, detail: 'passive', mine: true, tMs: 0 } as const;
+
+  it('puts the water dial back where it was', () => {
+    const go = loop('water-thermostat');
+    go({ kind: 'state', control: idle, tMs: 0 });
+    const r1 = go({ kind: 'integration', message: { TargetHeatingCoolingState: 1 }, tMs: 1 });
+    expect(r1.intent).toEqual({ water: { mode: 'hot' } });
+    expect(go(refused).emit).toEqual({ TargetHeatingCoolingState: 0 });
+    const r2 = go({ kind: 'integration', message: { TargetTemperature: 60 }, tMs: 2 });
+    expect(r2.intent).toEqual({ water: { mode: 'boost' } });
+    expect(r2.emit).toEqual({ TargetHeatingCoolingState: 1, TargetTemperature: 60 });
+    expect(go(refused).emit).toEqual({ TargetHeatingCoolingState: 0, TargetTemperature: 50 });
+  });
+
+  it('puts the room dial back where it was', () => {
+    const go = loop('room-thermostat');
+    go({ kind: 'state', control: idle, tMs: 0 });
+    go({ kind: 'integration', message: { TargetHeatingCoolingState: 1 }, tMs: 1 });
+    go(refused);
+    const r = go({ kind: 'integration', message: { TargetTemperature: 24 }, tMs: 2 });
+    expect(r.intent).toEqual({ heating: { on: true, target: 24 } });
+    expect(go(refused).emit).toEqual({ TargetHeatingCoolingState: 0, TargetTemperature: 18 });
   });
 });
 

@@ -152,6 +152,47 @@ describe('adapter core: a request from outside', () => {
     expect(results[2]!.note).toContain('reverted: rejected-by-panel');
   });
 
+  it('takes back what the request taught the memory, too', () => {
+    // A mapping that remembers what was asked and shows it while the heater
+    // is off - a thermostat's dial. Refused, the dial must go back as well.
+    type Want = { want: number | null };
+    const remembering: AdapterMapping<In, Want> = {
+      ready: (c) => c.bus.settingsKnown,
+      toOut: (c, m) => ({
+        out: { value: c.heating.target ?? m.want ?? 0, on: c.heating.on ?? false },
+        memory: m,
+      }),
+      fromIn: (msg, _c, m) =>
+        msg.set === undefined
+          ? { intent: null, memory: m }
+          : { intent: { heating: { on: true, target: msg.set } }, memory: { want: msg.set } },
+      echo: () => false,
+    };
+    let s: AdapterState<Want> = initialState({ want: null });
+    const go = (input: Parameters<typeof step<In, Want>>[1]) => {
+      const r = step(s, input, remembering, opts);
+      s = r.state;
+      return r;
+    };
+    go({ kind: 'state', control: idle, tMs: 0 });
+    expect(go({ kind: 'integration', message: { set: 19 }, tMs: 1 }).emit).toEqual({
+      value: 19,
+      on: true,
+    });
+    expect(go({ kind: 'verdict', ok: false, detail: 'rejected', mine: true, tMs: 2 }).emit).toEqual(
+      { value: 0, on: false },
+    );
+    expect(s.memory).toEqual({ want: null });
+    // The same on a timeout.
+    go({ kind: 'integration', message: { set: 23 }, tMs: 3 });
+    expect(go({ kind: 'tick', tMs: 2000 }).emit).toEqual({ value: 0, on: false });
+    expect(s.memory).toEqual({ want: null });
+    // And kept when the heater says yes.
+    go({ kind: 'integration', message: { set: 21 }, tMs: 2001 });
+    go({ kind: 'verdict', ok: true, detail: 'confirmed', mine: true, tMs: 2002 });
+    expect(s.memory).toEqual({ want: 21 });
+  });
+
   it('ignores verdicts on other people’s commands', () => {
     const { results, state } = run([
       { kind: 'state', control: idle, tMs: 0 },

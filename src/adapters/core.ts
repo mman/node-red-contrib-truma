@@ -37,8 +37,14 @@ export type AdapterInput<I> =
 export interface AdapterState<M> {
   /** The control view as the node last sent it. */
   control: TrumaControl | null;
-  /** An intent just sent, shown as done until the node or a verdict takes over. */
-  local: { intent: Intent; seq: number; sentTMs: number } | null;
+  /**
+   * An intent just sent, shown as done until the node or a verdict takes
+   * over - with the memory as it was before the request, so that what the
+   * request taught the mapping (a setpoint, a level) goes back with it if
+   * the request fails. Otherwise an off thermostat would keep showing a
+   * dial value that went nowhere.
+   */
+  local: { intent: Intent; seq: number; sentTMs: number; memoryBefore: M } | null;
   /** Whatever the mapping remembers between calls - last setpoints and modes. */
   memory: M;
   /** The values last sent out, so that only changes go out. */
@@ -172,7 +178,7 @@ export function step<I, M>(
       const withMemory = { ...s, memory: read.memory };
       if (!read.intent) return refresh(withMemory, read.note ?? null);
       const seq = s.seq + 1;
-      const local = { intent: read.intent, seq, sentTMs: input.tMs };
+      const local = { intent: read.intent, seq, sentTMs: input.tMs, memoryBefore: s.memory };
       return refresh({ ...withMemory, local, seq }, read.note ?? null, read.intent, seq);
     }
 
@@ -183,12 +189,18 @@ export function step<I, M>(
       // the confirmed values is on its way, and recomputing from the last
       // state before it arrives would show the old values for a moment.
       if (input.ok) return none({ ...s, local: null });
-      return refresh({ ...s, local: null }, `reverted: ${input.detail}`);
+      return refresh(
+        { ...s, local: null, memory: s.local.memoryBefore },
+        `reverted: ${input.detail}`,
+      );
     }
 
     case 'tick': {
       if (!s.local || input.tMs - s.local.sentTMs < options.revertAfterMs) return none(s);
-      return refresh({ ...s, local: null }, 'reverted: no verdict from the heater');
+      return refresh(
+        { ...s, local: null, memory: s.local.memoryBefore },
+        'reverted: no verdict from the heater',
+      );
     }
   }
 }
