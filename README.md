@@ -491,6 +491,13 @@ parent role's service node as their parent service - the same arrangement as a d
 that came from the Home app or a hub are acted on (they carry `msg.hap.session`); the "accept
 unsessioned" option lets an inject node drive an adapter for testing.
 
+Each `truma homekit` node holds what it sends for a tenth of a second and lets only the last value
+per characteristic through. HAP-NodeJS batches its notifications over about a quarter of a second
+and does not collapse two values for one characteristic, and the Home app keeps the first of them;
+a change refused on the spot - passive mode, the exclusivity policy - would otherwise put the
+optimistic value and its reversal into one batch, and the tile would stay where it was taken back
+from.
+
 **Two "illegal value" warnings at every restart are expected, and harmless.** They look alarming:
 
 ```

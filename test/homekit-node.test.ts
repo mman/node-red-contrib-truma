@@ -156,6 +156,41 @@ describe('truma-homekit node', () => {
     expect(hk[2]!.payload).toEqual({ TargetHeatingCoolingState: 0 });
   });
 
+  it('never lets a value and its reversal out together', async () => {
+    // What the Home app sends is one write per characteristic, and a refusal
+    // comes back within milliseconds. HAP-NodeJS would batch the optimistic
+    // value and the reversal into one notification, and the Home app keeps
+    // the first - so only the last value per characteristic may go out.
+    await helper.load(registerTrumaHomekit, flow('water-thermostat'));
+    const a = helper.getNode('a');
+    const hk = received(helper.getNode('hk'));
+    const truma = received(helper.getNode('truma'));
+    a.receive(state(idle));
+    await waitFor(() => hk[0]);
+    expect(hk[0]!.payload).toMatchObject({ TargetHeatingCoolingState: 0, TargetTemperature: 50 });
+    const refuse = (seq: number) =>
+      a.receive({
+        topic: 'truma/command',
+        payload: { terminal: true, ok: false, detail: 'passive', phase: 'rejected' },
+        _trumaHomekit: { node: 'a', seq },
+      });
+    // Heat, refused on the spot.
+    a.receive(fromHome({ TargetHeatingCoolingState: 1 }));
+    await waitFor(() => truma[0]);
+    refuse(1);
+    await waitFor(() => hk[1]);
+    expect(hk[1]!.payload).toEqual({ TargetHeatingCoolingState: 0 });
+    // Then 60 on the dial, refused on the spot: off, and the dial back at 50.
+    a.receive(fromHome({ TargetTemperature: 60 }));
+    await waitFor(() => truma[1]);
+    expect(truma[1]!.payload).toEqual({ water: { mode: 'boost' } });
+    refuse(2);
+    await waitFor(() => hk[2]);
+    expect(hk[2]!.payload).toEqual({ TargetHeatingCoolingState: 0, TargetTemperature: 50 });
+    await new Promise((r) => setTimeout(r, 150));
+    expect(hk).toHaveLength(3);
+  });
+
   it('takes a change back when no verdict ever comes', async () => {
     await helper.load(registerTrumaHomekit, flow('room-thermostat'));
     const a = helper.getNode('a');

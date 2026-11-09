@@ -42,6 +42,8 @@ export interface TrumaHomekitDef extends NodeDef {
   revertAfterMs?: string | number;
   /** How often the timeout is checked; a test knob. */
   tickMs?: string | number;
+  /** How long values are held before they go to the service node; a test knob. */
+  coalesceMs?: string | number;
 }
 
 export interface TrumaHomekitSettings {
@@ -50,6 +52,7 @@ export interface TrumaHomekitSettings {
   defaultTarget: number;
   revertAfterMs: number;
   tickMs: number;
+  coalesceMs: number;
 }
 
 /**
@@ -58,6 +61,15 @@ export interface TrumaHomekitSettings {
  */
 export const REVERT_AFTER_MS = 240_000;
 const TICK_MS = 5_000;
+/**
+ * Values are held this long and only the last per characteristic goes out.
+ * HAP-NodeJS batches its notifications over about a quarter of a second and
+ * does not collapse two values for one characteristic; the Home app takes the
+ * first of them. A change refused on the spot - passive mode, the policy -
+ * would otherwise put the optimistic value and its reversal in one batch,
+ * and the Home app would keep the one that was taken back.
+ */
+export const COALESCE_MS = 100;
 /** The property that rides on an intent and comes back on its verdict. */
 const TAG = '_trumaHomekit';
 
@@ -80,6 +92,7 @@ export function readHomekitSettings(def: TrumaHomekitDef): TrumaHomekitSettings 
     defaultTarget: Math.min(30, Math.max(5, num(def.defaultTarget, 18))),
     revertAfterMs: Math.max(1000, num(def.revertAfterMs, REVERT_AFTER_MS)),
     tickMs: Math.max(10, num(def.tickMs, TICK_MS)),
+    coalesceMs: Math.max(0, num(def.coalesceMs, COALESCE_MS)),
   };
 }
 
@@ -147,11 +160,26 @@ export function registerTrumaHomekit(RED: NodeAPI): void {
       });
     };
 
+    // What is on its way to the service node, merged key by key, so that a
+    // value and its reversal within the window cancel out (see COALESCE_MS).
+    let pendingOut: OutValues | null = null;
+    let flushTimer: ReturnType<typeof setTimeout> | null = null;
+    const queueOut = (values: OutValues) => {
+      pendingOut = { ...(pendingOut ?? {}), ...values };
+      if (flushTimer) return;
+      flushTimer = setTimeout(() => {
+        flushTimer = null;
+        const out = pendingOut;
+        pendingOut = null;
+        if (out) node.send([{ topic: 'homekit', payload: out }, null]);
+      }, settings.coalesceMs);
+    };
+
     type Send = (msg: (NodeMessage | null)[]) => void;
     const apply = (input: AdapterInput<Characteristics>, send: Send) => {
       const r = step(state, input, mapping, { revertAfterMs: settings.revertAfterMs });
       state = r.state;
-      if (r.emit) send([{ topic: 'homekit', payload: r.emit }, null]);
+      if (r.emit) queueOut(r.emit);
       if (r.intent) {
         send([
           null,
@@ -213,6 +241,7 @@ export function registerTrumaHomekit(RED: NodeAPI): void {
 
     node.on('close', (done: () => void) => {
       clearInterval(timer);
+      if (flushTimer) clearTimeout(flushTimer);
       node.status({});
       done();
     });
