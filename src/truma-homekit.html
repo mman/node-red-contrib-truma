@@ -23,11 +23,11 @@
         ['room-thermostat', 'Heating — Thermostat (off/heat, 5–30 °C, room temperature)'],
         ['room-fan', 'Heating — Fan, linked: the level, 33 % eco / 67 % high / 100 % boost'],
         ['water-thermostat', 'Hot water — Thermostat (off/heat, 40 eco / 50 hot / 60 boost)'],
-        ['ac-heatercooler', 'AC — Heater Cooler (off/cool, 16–30 °C)'],
-        ['ac-fan', 'AC — Fan, its own accessory: ventilation and fan speed'],
+        ['ac-heatercooler', 'AC — Heater Cooler (off/cool, fan, 16–30 °C)'],
         ['sensor-room', 'Sensor — room temperature'],
         ['sensor-water', 'Sensor — water temperature'],
         ['sensor-ac', 'Sensor — air conditioner temperature'],
+        ['ac-fan', 'AC — Fan, its own accessory: ventilation (optional)'],
       ];
       const select = $('#node-input-role');
       for (const [value, label] of roles) select.append($('<option>').val(value).text(label));
@@ -155,15 +155,16 @@
     </dd>
     <dt>ac-heatercooler <span class="property-type">HeaterCooler</span></dt>
     <dd>
-      Off or cool, 16–30 °C; the fan is the linked fan's. Hot and auto are left out of the picker;
-      chosen at the panel, they show as cool, and a setpoint change then keeps the mode the unit is
-      in.
+      Off or cool, 16–30 °C, fan 25 % night / 50 % low / 75 % mid / 100 % high. Hot and auto are
+      left out of the picker; chosen at the panel, they show as cool, and a setpoint or fan change
+      then keeps the mode the unit is in.
     </dd>
-    <dt>ac-fan <span class="property-type">Fanv2, its own accessory</span></dt>
+    <dt>ac-fan <span class="property-type">Fanv2, its own accessory, optional</span></dt>
     <dd>
-      25 % night / 50 % low / 75 % mid / 100 % high. On its own, ventilation at that speed; with the
-      unit running, its fan speed. A tile of its own: the Home app folds a fan linked to a Heater
-      Cooler into the card and gives it no tile, where a fan linked to a Thermostat gets one.
+      Ventilation: the fan with the unit off, at 25 % night / 50 % low / 75 % mid / 100 % high; with
+      the unit running, its fan speed. The example leaves it out. It cannot be a linked service: the
+      Home app folds a fan linked to a Heater Cooler into the card and gives it no tile, where a fan
+      linked to a Thermostat gets one.
     </dd>
     <dt>
       sensor-room, sensor-water, sensor-ac <span class="property-type">TemperatureSensor</span>

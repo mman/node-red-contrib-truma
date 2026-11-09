@@ -74,9 +74,12 @@ describe('examples/homekit.json', () => {
   const services = nodes.filter((n) => n.type === 'homekit-service');
   const truma = nodes.find((n) => n.type === 'truma-inetbox')!;
 
-  it('has one adapter and one service node per role', () => {
-    expect(adapters.map((a) => a.role).sort()).toEqual([...HOMEKIT_ROLES].sort());
-    expect(services).toHaveLength(HOMEKIT_ROLES.length);
+  it('has one adapter and one service node per role, but the optional AC fan', () => {
+    // Ventilation as a tile of its own is a choice for the owner; the
+    // example leaves it out, and the fan speed is on the AC card anyway.
+    const inExample = HOMEKIT_ROLES.filter((r) => r !== 'ac-fan');
+    expect(adapters.map((a) => a.role).sort()).toEqual([...inExample].sort());
+    expect(services).toHaveLength(inExample.length);
   });
 
   it('wires the truma state and commands into every adapter, and every adapter back', () => {

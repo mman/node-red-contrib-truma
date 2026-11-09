@@ -106,8 +106,9 @@ describe('the HomeKit layout', () => {
     expect(CHARACTERISTIC_PROPERTIES['ac-heatercooler']).not.toHaveProperty(
       'HeatingThresholdTemperature',
     );
-    // No fan speed on the card: with one, the Home app hides the linked fan.
-    expect(CHARACTERISTIC_PROPERTIES['ac-heatercooler']).not.toHaveProperty('RotationSpeed');
+    expect(CHARACTERISTIC_PROPERTIES['ac-heatercooler']).toMatchObject({
+      RotationSpeed: { minValue: 0, maxValue: 100, minStep: 25 },
+    });
   });
 
   it('is valid JSON for pasting, role by role', () => {
@@ -289,9 +290,9 @@ describe('air conditioner', () => {
       TargetHeaterCoolerState: 2,
       CurrentHeaterCoolerState: 3,
       CoolingThresholdTemperature: 22,
+      RotationSpeed: 75,
     });
     expect(out('ac-heatercooler', cooling).out).not.toHaveProperty('HeatingThresholdTemperature');
-    expect(out('ac-heatercooler', cooling).out).not.toHaveProperty('RotationSpeed');
     expect(out('ac-fan', cooling).out).toEqual({ Active: 1, RotationSpeed: 75 });
     expect(out('ac-heatercooler', idle).out).toMatchObject({
       Active: 0,
@@ -316,7 +317,7 @@ describe('air conditioner', () => {
     const steps = controlSteps('real-ac-cool-speeds.lin').filter((s) =>
       homekitReady('ac-heatercooler', s.control),
     );
-    const speeds = new Set(steps.map((s) => out('ac-fan', s.control).out.RotationSpeed));
+    const speeds = new Set(steps.map((s) => out('ac-heatercooler', s.control).out.RotationSpeed));
     expect(speeds).toEqual(new Set([25, 50, 75, 100]));
     expect(
       steps.some((s) => out('ac-heatercooler', s.control).out.CurrentTemperature !== undefined),
@@ -336,6 +337,9 @@ describe('air conditioner', () => {
     expect(ask('ac-heatercooler', { Active: 0 }, cooling).intent).toEqual({ ac: { on: false } });
     expect(ask('ac-heatercooler', { CoolingThresholdTemperature: 24 }, cooling).intent).toEqual({
       ac: { mode: 'cool', fan: 'mid', target: 24 },
+    });
+    expect(ask('ac-heatercooler', { RotationSpeed: 100 }, cooling).intent).toEqual({
+      ac: { mode: 'cool', fan: 'high', target: 22 },
     });
     // The picker's one value says nothing; alone it asks for nothing.
     expect(ask('ac-heatercooler', { TargetHeaterCoolerState: 2 }, cooling).intent).toBeNull();
@@ -451,6 +455,7 @@ describe('round trips', () => {
         Active: 1,
         TargetHeaterCoolerState: 2,
         CoolingThresholdTemperature: 25,
+        RotationSpeed: 100,
       },
       idle,
     ],
