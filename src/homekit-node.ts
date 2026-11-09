@@ -5,8 +5,9 @@
  * service node, and does the translating both ways. Wire the truma node's
  * state and command outputs and the service node's output into its input;
  * its first output goes to the service node, its second back to the truma
- * node. Nine roles, one node each: the thermostats, their linked fan and
- * switch, the heater-cooler and its fan, and the three temperature sensors.
+ * node. Twelve roles, one node each: the thermostat and its three level
+ * switches, the boiler sensor and its three, the heater-cooler and its fan,
+ * and two more temperature sensors.
  *
  * The mapping and the optimism live in src/adapters; this file owns what a
  * Node-RED node has to: the clock, a timer, the status line, and sending.
@@ -89,7 +90,6 @@ export function describeOut(role: HomekitRole, out: OutValues | null): string {
   const temp = out.CurrentTemperature !== undefined ? `${out.CurrentTemperature}°C` : '';
   switch (role) {
     case 'room-thermostat':
-    case 'water-thermostat':
       return [
         out.TargetHeatingCoolingState ? `heat ${out.TargetTemperature}°C` : 'off',
         out.CurrentHeatingCoolingState ? 'heating' : '',
@@ -97,11 +97,15 @@ export function describeOut(role: HomekitRole, out: OutValues | null): string {
       ]
         .filter(Boolean)
         .join(' · ');
-    case 'room-fan':
     case 'ac-fan':
       return out.Active ? `on ${out.RotationSpeed}%` : 'off';
+    case 'room-eco':
+    case 'room-high':
+    case 'room-boost':
+    case 'water-eco':
+    case 'water-hot':
     case 'water-boost':
-      return out.On ? 'boost' : 'off';
+      return out.On ? 'on' : 'off';
     case 'ac-heatercooler':
       return [
         out.Active ? ['auto', 'heat', 'cool'][out.TargetHeaterCoolerState as number] : 'off',

@@ -1,24 +1,34 @@
 /**
  * The heater as HomeKit accessories, for node-red-contrib-homekit-bridged.
  *
- * HomeKit has no heater with a fan level, no boiler, and no notion of "eco".
- * What it has is a Thermostat (off/heat, a setpoint, the current temperature),
- * a HeaterCooler (on/off, auto/heat/cool, thresholds, a fan speed), a Fan, a
- * Switch and a TemperatureSensor. The heater is spread over them like this:
+ * HomeKit has no heater with a fan level, no boiler, no notion of "eco", and
+ * no control with named steps. What it has is a Thermostat (off/heat, a
+ * setpoint, the current temperature), a HeaterCooler (on/off, auto/heat/cool,
+ * thresholds, a fan speed), a Fan, a Switch and a TemperatureSensor. The
+ * heater is spread over them like this:
  *
- *   room    Thermostat, off or heat, 5-30 °C, with a linked Fan whose speed is
- *           the heating level: eco, high, boost.
- *   water   Thermostat, off or heat, 40 or 60 °C, with a linked Switch for
- *           boost.
+ *   room    Thermostat, off or heat, 5-30 °C, with three linked Switches for
+ *           the level - Eco, High, Boost - of which at most one is on. All
+ *           off is the heating off; "heat" on the thermostat is on at the
+ *           last level.
+ *   water   TemperatureSensor for the boiler, with three linked Switches for
+ *           the level - Eco, Hot, Boost - likewise. The boiler's temperature
+ *           is a level, not a dial, so there is no thermostat to turn.
  *   ac      HeaterCooler for auto, hot and cool with its fan speed, and a
  *           linked Fan which on its own is ventilation.
- *   sensors three TemperatureSensors, for the room, the boiler and the air
+ *   sensors two more TemperatureSensors, for the room and the air
  *           conditioner's own sensor.
  *
  * A Thermostat rather than a HeaterCooler for the Combi because Siri can set
  * a Thermostat's temperature directly, and only a Thermostat has one; the
  * HeaterCooler has two thresholds, and "set it to 21" over Siri lands on the
  * wrong one often enough to be reported as a bug in every bridge.
+ *
+ * Switches rather than a fan speed for a level, because a fan is a slider
+ * with no names on it, and one switch per level is the one way HomeKit shows
+ * a choice of named states. The adapters keep them exclusive: switching one
+ * on asks for that level, and the state that follows - the command in
+ * flight is projected onto every adapter - turns the others off.
  *
  * Each role is one service node on the NRCHKB side and one adapter node on
  * this side. The mapping is a table in two directions over the control view;
@@ -36,13 +46,16 @@ import { sameAsLastOut, type AdapterMapping, type OutValues } from './core.js';
 
 export const HOMEKIT_ROLES = [
   'room-thermostat',
-  'room-fan',
-  'water-thermostat',
+  'room-eco',
+  'room-high',
+  'room-boost',
+  'sensor-water',
+  'water-eco',
+  'water-hot',
   'water-boost',
   'ac-heatercooler',
   'ac-fan',
   'sensor-room',
-  'sensor-water',
   'sensor-ac',
 ] as const;
 export type HomekitRole = (typeof HOMEKIT_ROLES)[number];
@@ -54,8 +67,11 @@ export function isHomekitRole(v: unknown): v is HomekitRole {
 /** The HAP service each role is wired to. */
 export const SERVICE_FOR_ROLE: Readonly<Record<HomekitRole, string>> = {
   'room-thermostat': 'Thermostat',
-  'room-fan': 'Fanv2',
-  'water-thermostat': 'Thermostat',
+  'room-eco': 'Switch',
+  'room-high': 'Switch',
+  'room-boost': 'Switch',
+  'water-eco': 'Switch',
+  'water-hot': 'Switch',
   'water-boost': 'Switch',
   'ac-heatercooler': 'HeaterCooler',
   'ac-fan': 'Fanv2',
@@ -64,18 +80,38 @@ export const SERVICE_FOR_ROLE: Readonly<Record<HomekitRole, string>> = {
   'sensor-ac': 'TemperatureSensor',
 };
 
-/** Roles that are linked services of another, with the parent they link to. */
+/**
+ * Roles that are linked services of another, with the parent they link to.
+ * The water switches hang off the boiler's temperature sensor: that is the
+ * "Hot Water" accessory, a reading and three levels.
+ */
 export const PARENT_FOR_ROLE: Readonly<Partial<Record<HomekitRole, HomekitRole>>> = {
-  'room-fan': 'room-thermostat',
-  'water-boost': 'water-thermostat',
+  'room-eco': 'room-thermostat',
+  'room-high': 'room-thermostat',
+  'room-boost': 'room-thermostat',
+  'water-eco': 'sensor-water',
+  'water-hot': 'sensor-water',
+  'water-boost': 'sensor-water',
   'ac-fan': 'ac-heatercooler',
 };
 
+/** The level each switch stands for. A level switch is on while the heater is at its level. */
+const ROOM_LEVEL = {
+  'room-eco': 'eco',
+  'room-high': 'high',
+  'room-boost': 'boost',
+} as const satisfies Record<string, Exclude<HeatingModeLabel, 'off'>>;
+const WATER_LEVEL = {
+  'water-eco': 'eco',
+  'water-hot': 'hot',
+  'water-boost': 'boost',
+} as const satisfies Record<string, Exclude<WaterLabel, 'off'>>;
+
 /**
  * The "Characteristic Properties" JSON for each role's service node. This is
- * what makes the Home app offer only Off and Heat on a Combi, a 5-30 °C
- * dial rather than HomeKit's 10-38, and 40 or 60 for the water. Keys with an
- * object also add that optional characteristic to the service.
+ * what makes the Home app offer only Off and Heat on the Combi, and a 5-30 °C
+ * dial rather than HomeKit's 10-38. Keys with an object also add that
+ * optional characteristic to the service.
  */
 export const CHARACTERISTIC_PROPERTIES: Readonly<Record<HomekitRole, Record<string, unknown>>> = {
   'room-thermostat': {
@@ -83,14 +119,11 @@ export const CHARACTERISTIC_PROPERTIES: Readonly<Record<HomekitRole, Record<stri
     CurrentHeatingCoolingState: { validValues: [0, 1] },
     TargetTemperature: { minValue: 5, maxValue: 30, minStep: 1 },
   },
-  'room-fan': {
-    RotationSpeed: { minValue: 0, maxValue: 100, minStep: 1 },
-  },
-  'water-thermostat': {
-    TargetHeatingCoolingState: { validValues: [0, 1] },
-    CurrentHeatingCoolingState: { validValues: [0, 1] },
-    TargetTemperature: { minValue: 40, maxValue: 60, minStep: 20 },
-  },
+  'room-eco': {},
+  'room-high': {},
+  'room-boost': {},
+  'water-eco': {},
+  'water-hot': {},
   'water-boost': {},
   'ac-heatercooler': {
     TargetHeaterCoolerState: { validValues: [0, 1, 2] },
@@ -119,20 +152,6 @@ const HC_COOLING = 3;
 const INACTIVE = 0;
 const ACTIVE = 1;
 
-/** The heating level as a fan speed. Three levels on a percent slider. */
-const HEATING_SPEED: Readonly<Record<HeatingModeLabel, number>> = {
-  off: 0,
-  eco: 33,
-  high: 67,
-  boost: 100,
-};
-function heatingModeFromSpeed(speed: number): HeatingModeLabel {
-  if (speed <= 0) return 'off';
-  if (speed < 50) return 'eco';
-  if (speed < 84) return 'high';
-  return 'boost';
-}
-
 /** The AC fan on the same slider, four levels in steps of 25. */
 const AC_SPEED: Readonly<Record<AcFanLabel, number>> = { night: 25, low: 50, mid: 75, high: 100 };
 function acFanFromSpeed(speed: number): AcFanLabel | null {
@@ -157,10 +176,6 @@ const MODE_FOR_HC_STATE: Readonly<Record<number, Exclude<AcModeLabel, 'off' | 'v
 export interface HomekitMemory {
   /** The room setpoint HomeKit shows while the heating is off. */
   roomTarget: number | null;
-  /** The last water level other than off or boost, for "heat" and for after boost. */
-  waterOnMode: Exclude<WaterLabel, 'off' | 'boost'>;
-  /** What the water was before boost, to go back to when boost is switched off. */
-  waterBeforeBoost: Exclude<WaterLabel, 'boost'>;
   /** The last temperature-controlled AC mode, for switching the unit on. */
   acMode: Exclude<AcModeLabel, 'off' | 'vent'>;
   acFan: AcFanLabel;
@@ -172,8 +187,6 @@ export interface HomekitMemory {
 export function initialMemory(): HomekitMemory {
   return {
     roomTarget: null,
-    waterOnMode: 'hot',
-    waterBeforeBoost: 'off',
     acMode: 'auto',
     acFan: 'low',
     acTarget: null,
@@ -196,10 +209,6 @@ const round1 = (v: number) => Math.round(v * 10) / 10;
 function learn(control: TrumaControl, memory: HomekitMemory): HomekitMemory {
   const m: HomekitMemory = { ...memory, temps: { ...memory.temps } };
   if (control.heating.target !== null) m.roomTarget = control.heating.target;
-  if (control.water.mode === 'eco' || control.water.mode === 'hot') {
-    m.waterOnMode = control.water.mode;
-    m.waterBeforeBoost = control.water.mode;
-  } else if (control.water.mode === 'off') m.waterBeforeBoost = 'off';
   if (control.ac.mode === 'auto' || control.ac.mode === 'hot' || control.ac.mode === 'cool')
     m.acMode = control.ac.mode;
   // Only while running: switched off, frame 0x17 reports `low` whatever the
@@ -237,25 +246,16 @@ export function toCharacteristics(
       temp('room');
       break;
 
-    case 'room-fan':
-      out.Active = control.heating.on ? ACTIVE : INACTIVE;
-      out.RotationSpeed = HEATING_SPEED[control.heating.mode ?? 'off'];
+    case 'room-eco':
+    case 'room-high':
+    case 'room-boost':
+      out.On = control.heating.on === true && control.heating.mode === ROOM_LEVEL[role];
       break;
 
-    case 'water-thermostat': {
-      const on = control.water.mode !== null && control.water.mode !== 'off';
-      out.TargetHeatingCoolingState = on ? THERMOSTAT_HEAT : THERMOSTAT_OFF;
-      out.CurrentHeatingCoolingState = control.water.active ? THERMOSTAT_HEAT : THERMOSTAT_OFF;
-      // Boost has no temperature of its own on the dial; it shows as hot.
-      out.TargetTemperature =
-        control.water.mode === 'eco' ? 40 : on ? 60 : m.waterOnMode === 'eco' ? 40 : 60;
-      out.TemperatureDisplayUnits = 0;
-      temp('water');
-      break;
-    }
-
+    case 'water-eco':
+    case 'water-hot':
     case 'water-boost':
-      out.On = control.water.mode === 'boost';
+      out.On = control.water.mode === WATER_LEVEL[role];
       break;
 
     case 'ac-heatercooler': {
@@ -339,35 +339,35 @@ export function fromCharacteristics(
       return { intent: null, memory: m };
     }
 
-    case 'room-fan': {
-      const target = m.roomTarget ?? options.defaultTarget;
-      if (active === INACTIVE) return { intent: { heating: { on: false } }, memory: m };
-      if (speed !== null) {
-        const mode = heatingModeFromSpeed(speed);
-        if (mode === 'off') return { intent: { heating: { on: false } }, memory: m };
-        return { intent: { heating: { mode, target } }, memory: m };
+    // A level switch: on is a request for that level, at the setpoint the
+    // thermostat shows. Off on the switch that is lit is the heating off; off
+    // on one that is not lit changes nothing - another level is on, and the
+    // Home app only sends that when it is catching up with a switch-over.
+    case 'room-eco':
+    case 'room-high':
+    case 'room-boost': {
+      const level = ROOM_LEVEL[role];
+      if (chars.On === true) {
+        const target = m.roomTarget ?? options.defaultTarget;
+        return { intent: { heating: { mode: level, target } }, memory: m };
       }
-      if (active === ACTIVE) return { intent: { heating: { on: true, target } }, memory: m };
-      return { intent: null, memory: m };
-    }
-
-    case 'water-thermostat': {
-      if (targetTemp !== null) m.waterOnMode = targetTemp < 50 ? 'eco' : 'hot';
-      if (targetState === THERMOSTAT_OFF) return { intent: { water: { mode: 'off' } }, memory: m };
-      if (targetState === THERMOSTAT_HEAT) {
-        return { intent: { water: { mode: m.waterOnMode } }, memory: m };
-      }
-      if (targetTemp !== null) {
-        if (control.water.mode === 'off' || control.water.mode === null)
-          return { intent: null, memory: m, note: `remembered ${m.waterOnMode}` };
-        return { intent: { water: { mode: m.waterOnMode } }, memory: m };
+      if (chars.On === false) {
+        if (control.heating.on === true && control.heating.mode === level)
+          return { intent: { heating: { on: false } }, memory: m };
+        return { intent: null, memory: m, note: `not at ${level}; nothing to switch off` };
       }
       return { intent: null, memory: m };
     }
 
+    case 'water-eco':
+    case 'water-hot':
     case 'water-boost': {
-      if (chars.On === true) return { intent: { water: { mode: 'boost' } }, memory: m };
-      if (chars.On === false) return { intent: { water: { mode: m.waterBeforeBoost } }, memory: m };
+      const level = WATER_LEVEL[role];
+      if (chars.On === true) return { intent: { water: { mode: level } }, memory: m };
+      if (chars.On === false) {
+        if (control.water.mode === level) return { intent: { water: { mode: 'off' } }, memory: m };
+        return { intent: null, memory: m, note: `not at ${level}; nothing to switch off` };
+      }
       return { intent: null, memory: m };
     }
 
@@ -426,8 +426,11 @@ export function fromCharacteristics(
 export function homekitReady(role: HomekitRole, control: TrumaControl): boolean {
   switch (role) {
     case 'room-thermostat':
-    case 'room-fan':
-    case 'water-thermostat':
+    case 'room-eco':
+    case 'room-high':
+    case 'room-boost':
+    case 'water-eco':
+    case 'water-hot':
     case 'water-boost':
       return control.bus.settingsKnown;
     case 'ac-heatercooler':
