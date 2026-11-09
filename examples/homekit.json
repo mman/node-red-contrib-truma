@@ -213,7 +213,7 @@
     "hardwareRev": "",
     "softwareRev": "",
     "cameraConfigVideoProcessor": "",
-    "characteristicProperties": "{\"TargetHeaterCoolerState\":{\"validValues\":[2]},\"CoolingThresholdTemperature\":{\"minValue\":16,\"maxValue\":30,\"minStep\":1},\"RotationSpeed\":{\"minValue\":0,\"maxValue\":100,\"minStep\":25}}",
+    "characteristicProperties": "{\"TargetHeaterCoolerState\":{\"validValues\":[2]},\"CoolingThresholdTemperature\":{\"minValue\":16,\"maxValue\":30,\"minStep\":1}}",
     "waitForSetupMsg": false,
     "outputs": 2,
     "x": 720,

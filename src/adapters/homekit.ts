@@ -17,10 +17,12 @@
  *   water   Thermostat, off or heat, with a dial of three: 40 eco, 50 hot,
  *           60 boost. Boost has no temperature on the bus (it is coded 200),
  *           so the dial's numbers are for the eye, evenly spaced.
- *   ac      HeaterCooler, off or cool, 16-30 °C, with its fan speed on the
- *           same card, and a linked Fan which on its own is ventilation. Hot
- *           and auto are left out of the picker; set at the panel, they show
- *           as cool, since there is nothing else to show them as.
+ *   ac      HeaterCooler, off or cool, 16-30 °C, and a linked Fan for the
+ *           speed, which on its own is ventilation. The card carries no fan
+ *           speed of its own: with one, the Home app treats the linked fan
+ *           as part of the card and gives it no tile. Hot and auto are left
+ *           out of the picker; set at the panel, they show as cool, since
+ *           there is nothing else to show them as.
  *   sensors three TemperatureSensors, for the room, the boiler and the air
  *           conditioner's own sensor.
  *
@@ -104,7 +106,6 @@ export const CHARACTERISTIC_PROPERTIES: Readonly<Record<HomekitRole, Record<stri
   'ac-heatercooler': {
     TargetHeaterCoolerState: { validValues: [2] },
     CoolingThresholdTemperature: { minValue: 16, maxValue: 30, minStep: 1 },
-    RotationSpeed: { minValue: 0, maxValue: 100, minStep: 25 },
   },
   'ac-fan': {
     RotationSpeed: { minValue: 0, maxValue: 100, minStep: 25 },
@@ -264,7 +265,6 @@ export function toCharacteristics(
       else
         out.CurrentHeaterCoolerState =
           control.ac.current !== null && control.ac.current > target ? HC_COOLING : HC_HEATING;
-      out.RotationSpeed = AC_SPEED[m.acFan];
       temp('ac');
       break;
     }
@@ -360,23 +360,20 @@ export function fromCharacteristics(
 
     case 'ac-heatercooler': {
       // The picker only has cool, so its value says nothing; the setpoint
-      // and the fan do. A change while the unit runs keeps the mode it is in,
-      // even hot or auto from the panel; switching on from off is cool.
+      // does, and the fan is the linked fan's. A change while the unit runs
+      // keeps the mode it is in, even hot or auto from the panel; switching
+      // on from off is cool, at the fan speed last seen running.
       const threshold = num(chars.CoolingThresholdTemperature);
       if (threshold !== null) m.acTarget = Math.round(threshold);
-      if (speed !== null) {
-        const fan = acFanFromSpeed(speed);
-        if (fan) m.acFan = fan;
-      }
       if (active === INACTIVE) return { intent: { ac: { on: false } }, memory: m };
       const conditioning = control.ac.on === true && control.ac.mode !== 'vent';
-      if (active === ACTIVE || (conditioning && (threshold !== null || speed !== null))) {
+      if (active === ACTIVE || (conditioning && threshold !== null)) {
         const mode: AcModeLabel = conditioning ? (control.ac.mode as AcModeLabel) : 'cool';
         const ac: NonNullable<Intent['ac']> = { mode, fan: m.acFan };
         if (m.acTarget !== null) ac.target = m.acTarget;
         return { intent: { ac }, memory: m };
       }
-      if (threshold !== null || speed !== null) {
+      if (threshold !== null) {
         return { intent: null, memory: m, note: 'remembered for when it is switched on' };
       }
       return { intent: null, memory: m };
