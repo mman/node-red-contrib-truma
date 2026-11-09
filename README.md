@@ -568,11 +568,6 @@ level control will switch on at; while it is on, the slider changes the setpoint
 off is the level control's alone - a slider that could switch the heating on would take the air
 conditioner down with it, by the policy, from a nudge.
 
-**The setpoint sliders never switch anything.** While an appliance is off, its slider sets what the
-level control will switch on at; while it is on, the slider changes the setpoint. Switching on and
-off is the level control's alone - a slider that could switch the heating on would take the air
-conditioner down with it, by the policy, from a nudge.
-
 **The setpoint controls always show a temperature, never zero.** Off, they show what switching on
 would ask for: the live setpoint if there is one, else the last seen, else the adapter's
 **Heating default** / **AC default** setting. The on/off switch reports the state, so the setpoint
