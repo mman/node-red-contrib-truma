@@ -213,6 +213,7 @@ describe('describeOut', () => {
         CurrentTemperature: 19.5,
       }),
     ).toBe('heat 21°C · heating · 19.5°C');
+    expect(describeOut('room-fan', { Active: 1, RotationSpeed: 67 })).toBe('on 67%');
     expect(describeOut('ac-fan', { Active: 1, RotationSpeed: 75 })).toBe('on 75%');
     expect(
       describeOut('ac-heatercooler', {

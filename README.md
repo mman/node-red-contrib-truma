@@ -447,6 +447,7 @@ truma node to active, deploy, and pair.
 | Role               | HomeKit service   | What it is                                                                           |
 | ------------------ | ----------------- | ------------------------------------------------------------------------------------ |
 | `room-thermostat`  | Thermostat        | Off or heat, 5–30 °C; "heating" only while the room is actually heated               |
+| `room-fan`         | Fanv2, linked     | The heating level as a speed: 33 % eco, 67 % high, 100 % boost; off is heating off   |
 | `water-thermostat` | Thermostat        | Off or heat, a dial of three stops: 40 eco, 50 hot, 60 boost; the boiler temperature |
 | `ac-heatercooler`  | HeaterCooler      | Off or cool, 16–30 °C; fan 25 % night, 50 % low, 75 % mid, 100 % high                |
 | `ac-fan`           | Fanv2, linked     | On its own, ventilation at that speed; with the unit running, its fan speed          |
@@ -456,10 +457,11 @@ truma node to active, deploy, and pair.
 
 Three plain cards, because HomeKit's mode pickers are Apple's own lists - Off, Heat, Cool, Auto -
 and the one thing an accessory can do to them is leave values out. There is no way to name a
-state "eco" or "boost", and a level dressed up as a fan slider or as a row of switches is worse
-than no level: so the heating level stays with the panel and the GX, Heat on the thermostat keeps
-the level the heating is at (or starts it in eco), and the water's three levels are three stops on
-its dial. The numbers on that dial are for the eye - on the bus eco is 40 °C, hot is 60 and boost
+state "eco" or "boost", and a row of switches is worse than no level: so Heat on the thermostat
+keeps the level the heating is at (or starts it in eco), the level itself rides on a fan linked to
+the heating card as a speed the slider snaps to, and the water's three levels are three stops on
+its dial. The Home app folds a linked fan into its parent's accessory - it is reachable through
+the tile's settings, not on the tile - which is the right place for it. The numbers on that dial are for the eye - on the bus eco is 40 °C, hot is 60 and boost
 is a code, which evenly spaced reads better than 40/60/200. The air conditioner's picker has only
 Cool: hot and auto chosen at the panel show as cool, and a setpoint or fan change then keeps the
 mode the unit is in. Only its cooling threshold is exposed, so Siri has one setpoint to land on.
@@ -476,13 +478,14 @@ Copy button. For the record:
 | Role               | Characteristic Properties                                                                                                                                                            |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `room-thermostat`  | `{"TargetHeatingCoolingState":{"validValues":[0,1]},"CurrentHeatingCoolingState":{"validValues":[0,1]},"TargetTemperature":{"minValue":5,"maxValue":30,"minStep":1}}`                |
+| `room-fan`         | `{"RotationSpeed":{"minValue":0,"maxValue":100,"minStep":1}}`                                                                                                                        |
 | `water-thermostat` | `{"TargetHeatingCoolingState":{"validValues":[0,1]},"CurrentHeatingCoolingState":{"validValues":[0,1]},"TargetTemperature":{"minValue":40,"maxValue":60,"minStep":10}}`              |
 | `ac-heatercooler`  | `{"TargetHeaterCoolerState":{"validValues":[2]},"CoolingThresholdTemperature":{"minValue":16,"maxValue":30,"minStep":1},"RotationSpeed":{"minValue":0,"maxValue":100,"minStep":25}}` |
 | `ac-fan`           | `{"RotationSpeed":{"minValue":0,"maxValue":100,"minStep":25}}`                                                                                                                       |
 | `sensor-*`         | `{"StatusActive":true,"StatusFault":true}`                                                                                                                                           |
 
-The linked role's service node is not a parent, has no bridge, and names the parent role's
-service node as its parent service - the same arrangement as a door with a lock. Only messages
+The linked roles' service nodes are not parents, have no bridge, and name the parent role's
+service node as their parent service - the same arrangement as a door with a lock. Only messages
 that came from the Home app or a hub are acted on (they carry `msg.hap.session`); the "accept
 unsessioned" option lets an inject node drive an adapter for testing.
 
@@ -504,7 +507,8 @@ is no legal starting value to supply; and the narrowing that provokes them is wh
 appliance representable at all - HomeKit's own maximum for a target temperature is 38 °C, so the
 hot water dial has to declare 40-60 to offer 60 in the first place.
 
-Things to say to Siri once paired: "set the heating to 21 degrees", "turn the heating off",
+Things to say to Siri once paired: "set the heating to 21 degrees", "set the heating fan to 100
+percent" (boost), "turn the heating off",
 "set the hot water to 60" (boost), "turn on the air conditioner", "set the air conditioner to 22",
 "set the air conditioner fan to 50 percent", "what is the water temperature".
 

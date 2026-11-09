@@ -70,7 +70,7 @@ describe('the HomeKit layout', () => {
   it('names a real service for every role, and links the extras to a parent', () => {
     for (const role of HOMEKIT_ROLES)
       expect(SERVICE_CHARACTERISTICS[SERVICE_FOR_ROLE[role]]).toBeDefined();
-    expect(PARENT_FOR_ROLE).toEqual({ 'ac-fan': 'ac-heatercooler' });
+    expect(PARENT_FOR_ROLE).toEqual({ 'room-fan': 'room-thermostat', 'ac-fan': 'ac-heatercooler' });
   });
 
   it('only ever sends characteristics its service has, and configures only those', () => {
@@ -172,6 +172,39 @@ describe('room thermostat', () => {
     const r = ask('room-thermostat', { TargetTemperature: 20 }, idle);
     expect(r.intent).toEqual({ heating: { on: true, target: 20 } });
     expect(r.memory.roomTarget).toBe(20);
+  });
+});
+
+describe('room fan (the heating level)', () => {
+  it('shows the level as a speed', () => {
+    expect(out('room-fan', idle).out).toEqual({ Active: 0, RotationSpeed: 0 });
+    expect(out('room-fan', heating).out).toEqual({ Active: 1, RotationSpeed: 67 });
+    expect(
+      out('room-fan', projectIntent(idle, { heating: { mode: 'boost' } })).out.RotationSpeed,
+    ).toBe(100);
+  });
+
+  it('turns a speed into a level, snapping to the three the heater has', () => {
+    for (const [speed, mode] of [
+      [10, 'eco'],
+      [33, 'eco'],
+      [50, 'high'],
+      [67, 'high'],
+      [84, 'boost'],
+      [100, 'boost'],
+    ] as const) {
+      // The running target is kept; only the level changes.
+      expect(ask('room-fan', { RotationSpeed: speed }, heating).intent, `${speed}`).toEqual({
+        heating: { mode, target: 21 },
+      });
+    }
+    expect(ask('room-fan', { RotationSpeed: 0 }, heating).intent).toEqual({
+      heating: { on: false },
+    });
+    expect(ask('room-fan', { Active: 0 }, heating).intent).toEqual({ heating: { on: false } });
+    expect(ask('room-fan', { Active: 1 }, idle).intent).toEqual({
+      heating: { on: true, target: 18 },
+    });
   });
 });
 
@@ -405,6 +438,7 @@ describe('round trips', () => {
   const cases: [HomekitRole, Record<string, unknown>, TrumaControl][] = [
     ['room-thermostat', { TargetHeatingCoolingState: 1, TargetTemperature: 23 }, idle],
     ['room-thermostat', { TargetHeatingCoolingState: 0 }, heating],
+    ['room-fan', { RotationSpeed: 100 }, heating],
     ['water-thermostat', { TargetHeatingCoolingState: 1, TargetTemperature: 40 }, idle],
     ['water-thermostat', { TargetTemperature: 60 }, water],
     ['water-thermostat', { TargetTemperature: 60 }, idle],

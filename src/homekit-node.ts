@@ -5,8 +5,8 @@
  * service node, and does the translating both ways. Wire the truma node's
  * state and command outputs and the service node's output into its input;
  * its first output goes to the service node, its second back to the truma
- * node. Seven roles, one node each: the two thermostats, the heater-cooler
- * and its fan, and the three temperature sensors.
+ * node. Eight roles, one node each: the two thermostats and the heating's
+ * fan, the heater-cooler and its fan, and the three temperature sensors.
  *
  * The mapping and the optimism live in src/adapters; this file owns what a
  * Node-RED node has to: the clock, a timer, the status line, and sending.
@@ -97,6 +97,7 @@ export function describeOut(role: HomekitRole, out: OutValues | null): string {
       ]
         .filter(Boolean)
         .join(' · ');
+    case 'room-fan':
     case 'ac-fan':
       return out.Active ? `on ${out.RotationSpeed}%` : 'off';
     case 'ac-heatercooler':

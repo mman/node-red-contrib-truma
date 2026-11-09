@@ -8,9 +8,12 @@
  * HeaterCooler (on/off, auto/heat/cool, thresholds, a fan speed), a Fan and a
  * TemperatureSensor. The heater is three plain cards:
  *
- *   room    Thermostat, off or heat, 5-30 °C. Heat is "on", at the level the
- *           heater is at, or eco from off; the level itself is the panel's
- *           and the GX's business, not HomeKit's.
+ *   room    Thermostat, off or heat, 5-30 °C, with a linked Fan whose speed
+ *           is the level: 33 eco, 67 high, 100 boost. Heat on the thermostat
+ *           is "on" at the level the heater is at, or eco from off; the
+ *           fan's off is the heating off. The Home app folds the fan into
+ *           the thermostat's accessory (it is reachable through the tile's
+ *           settings), which is where it belongs.
  *   water   Thermostat, off or heat, with a dial of three: 40 eco, 50 hot,
  *           60 boost. Boost has no temperature on the bus (it is coded 200),
  *           so the dial's numbers are for the eye, evenly spaced.
@@ -35,13 +38,14 @@
  * Pure: control in, characteristics out, and back.
  */
 
-import type { AcFanLabel, AcModeLabel, WaterLabel } from '../truma/command.js';
+import type { AcFanLabel, AcModeLabel, HeatingModeLabel, WaterLabel } from '../truma/command.js';
 import type { TrumaControl } from '../truma/control.js';
 import type { Intent } from '../truma/intent.js';
 import { sameAsLastOut, type AdapterMapping, type OutValues } from './core.js';
 
 export const HOMEKIT_ROLES = [
   'room-thermostat',
+  'room-fan',
   'water-thermostat',
   'ac-heatercooler',
   'ac-fan',
@@ -58,6 +62,7 @@ export function isHomekitRole(v: unknown): v is HomekitRole {
 /** The HAP service each role is wired to. */
 export const SERVICE_FOR_ROLE: Readonly<Record<HomekitRole, string>> = {
   'room-thermostat': 'Thermostat',
+  'room-fan': 'Fanv2',
   'water-thermostat': 'Thermostat',
   'ac-heatercooler': 'HeaterCooler',
   'ac-fan': 'Fanv2',
@@ -68,6 +73,7 @@ export const SERVICE_FOR_ROLE: Readonly<Record<HomekitRole, string>> = {
 
 /** Roles that are linked services of another, with the parent they link to. */
 export const PARENT_FOR_ROLE: Readonly<Partial<Record<HomekitRole, HomekitRole>>> = {
+  'room-fan': 'room-thermostat',
   'ac-fan': 'ac-heatercooler',
 };
 
@@ -84,6 +90,11 @@ export const CHARACTERISTIC_PROPERTIES: Readonly<Record<HomekitRole, Record<stri
     TargetHeatingCoolingState: { validValues: [0, 1] },
     CurrentHeatingCoolingState: { validValues: [0, 1] },
     TargetTemperature: { minValue: 5, maxValue: 30, minStep: 1 },
+  },
+  // A free slider: the adapter snaps it to the three levels, and the
+  // snapped value comes straight back, so the slider shows 33, 67 or 100.
+  'room-fan': {
+    RotationSpeed: { minValue: 0, maxValue: 100, minStep: 1 },
   },
   'water-thermostat': {
     TargetHeatingCoolingState: { validValues: [0, 1] },
@@ -113,6 +124,20 @@ const HC_HEATING = 2;
 const HC_COOLING = 3;
 const INACTIVE = 0;
 const ACTIVE = 1;
+
+/** The heating level as a fan speed. Three levels on a percent slider. */
+const HEATING_SPEED: Readonly<Record<HeatingModeLabel, number>> = {
+  off: 0,
+  eco: 33,
+  high: 67,
+  boost: 100,
+};
+function heatingModeFromSpeed(speed: number): HeatingModeLabel {
+  if (speed <= 0) return 'off';
+  if (speed < 50) return 'eco';
+  if (speed < 84) return 'high';
+  return 'boost';
+}
 
 /**
  * The water dial: three stops, one per level. Eco really is 40 °C and hot
@@ -210,6 +235,11 @@ export function toCharacteristics(
       temp('room');
       break;
 
+    case 'room-fan':
+      out.Active = control.heating.on ? ACTIVE : INACTIVE;
+      out.RotationSpeed = HEATING_SPEED[control.heating.mode ?? 'off'];
+      break;
+
     case 'water-thermostat': {
       const on = control.water.mode !== null && control.water.mode !== 'off';
       out.TargetHeatingCoolingState = on ? THERMOSTAT_HEAT : THERMOSTAT_OFF;
@@ -303,6 +333,19 @@ export function fromCharacteristics(
       return { intent: null, memory: m };
     }
 
+    case 'room-fan': {
+      // The level, at the setpoint the thermostat shows; off is the heating off.
+      const target = m.roomTarget ?? options.defaultTarget;
+      if (active === INACTIVE) return { intent: { heating: { on: false } }, memory: m };
+      if (speed !== null) {
+        const mode = heatingModeFromSpeed(speed);
+        if (mode === 'off') return { intent: { heating: { on: false } }, memory: m };
+        return { intent: { heating: { mode, target } }, memory: m };
+      }
+      if (active === ACTIVE) return { intent: { heating: { on: true, target } }, memory: m };
+      return { intent: null, memory: m };
+    }
+
     case 'water-thermostat': {
       if (targetTemp !== null) m.waterOnMode = waterLevelFromDial(targetTemp);
       if (targetState === THERMOSTAT_OFF) return { intent: { water: { mode: 'off' } }, memory: m };
@@ -368,6 +411,7 @@ export function fromCharacteristics(
 export function homekitReady(role: HomekitRole, control: TrumaControl): boolean {
   switch (role) {
     case 'room-thermostat':
+    case 'room-fan':
     case 'water-thermostat':
       return control.bus.settingsKnown;
     case 'ac-heatercooler':
