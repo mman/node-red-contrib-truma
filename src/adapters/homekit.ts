@@ -292,10 +292,12 @@ export function fromCharacteristics(
         return { intent: { heating: { on: true, target } }, memory: m };
       }
       if (targetTemp !== null) {
-        // A new temperature on a thermostat that is off is kept for when it
-        // is switched on; a thermostat does not start heating from the dial.
-        if (!control.heating.on)
-          return { intent: null, memory: m, note: `remembered ${target} °C` };
+        // The Home app does not offer the dial while a thermostat is off, so
+        // a temperature arriving then is the second half of "heat, at this"
+        // whose first half was refused a moment ago, or an automation
+        // asking for both. Either way it means on, at that temperature -
+        // and if it is refused again, the dial goes back with the mode.
+        if (!control.heating.on) return { intent: { heating: { on: true, target } }, memory: m };
         return { intent: { heating: { target } }, memory: m };
       }
       return { intent: null, memory: m };
@@ -307,11 +309,9 @@ export function fromCharacteristics(
       if (targetState === THERMOSTAT_HEAT) {
         return { intent: { water: { mode: m.waterOnMode } }, memory: m };
       }
-      if (targetTemp !== null) {
-        if (control.water.mode === 'off' || control.water.mode === null)
-          return { intent: null, memory: m, note: `remembered ${m.waterOnMode}` };
-        return { intent: { water: { mode: m.waterOnMode } }, memory: m };
-      }
+      // The dial is the level, on or off: a stop chosen while off is the
+      // water on at that level, for the same reason as the room's dial.
+      if (targetTemp !== null) return { intent: { water: { mode: m.waterOnMode } }, memory: m };
       return { intent: null, memory: m };
     }
 

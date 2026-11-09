@@ -157,14 +157,15 @@ describe('room thermostat', () => {
     ).toEqual({ heating: { on: true, target: 23 } });
   });
 
-  it('changes the target of a running heater, and only remembers it for one that is off', () => {
+  it('changes the target of a running heater, and switches one that is off on at the dial', () => {
     expect(ask('room-thermostat', { TargetTemperature: 22.5 }, heating).intent).toEqual({
       heating: { target: 23 },
     });
+    // The Home app sends Heat and the temperature as two messages; if the
+    // first was refused, the second must not stick on the dial on its own.
     const r = ask('room-thermostat', { TargetTemperature: 20 }, idle);
-    expect(r.intent).toBeNull();
+    expect(r.intent).toEqual({ heating: { on: true, target: 20 } });
     expect(r.memory.roomTarget).toBe(20);
-    expect(r.note).toContain('20');
   });
 });
 
@@ -231,8 +232,9 @@ describe('water thermostat', () => {
     expect(ask('water-thermostat', { TargetHeatingCoolingState: 0 }, water).intent).toEqual({
       water: { mode: 'off' },
     });
+    // A stop chosen while off is the water on at that level.
     const r = ask('water-thermostat', { TargetTemperature: 40 }, idle);
-    expect(r.intent).toBeNull();
+    expect(r.intent).toEqual({ water: { mode: 'eco' } });
     expect(r.memory.waterOnMode).toBe('eco');
   });
 });
@@ -361,6 +363,8 @@ describe('round trips', () => {
     ['room-thermostat', { TargetHeatingCoolingState: 0 }, heating],
     ['water-thermostat', { TargetHeatingCoolingState: 1, TargetTemperature: 40 }, idle],
     ['water-thermostat', { TargetTemperature: 60 }, water],
+    ['water-thermostat', { TargetTemperature: 60 }, idle],
+    ['room-thermostat', { TargetTemperature: 20 }, idle],
     [
       'ac-heatercooler',
       {
