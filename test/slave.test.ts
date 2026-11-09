@@ -332,6 +332,25 @@ describe('TrumaSlave command lifecycle', () => {
     expect(h.slave.tick(30_000)[0]).toMatchObject({ kind: 'command', phase: 'unconfirmed' });
   });
 
+  it('ends a command awaiting confirmation when a newer one supersedes it', () => {
+    // Seen at a real heater: the superseded command kept its place in the
+    // node's pending list for ever, and every adapter projected it over
+    // the real state - the UIs showed a setpoint the panel had long left.
+    const h = harness();
+    h.seed(0);
+    h.queue('a', WANT, 1);
+    for (let k = 0; k < 4; k++) {
+      h.uploadRequest(1000 + k * 2000);
+      h.drain(1000 + k * 2000 + 52);
+    }
+    expect(h.slave.activeCommand?.phase).toBe('awaiting-ack');
+    const b = h.queue('b', { heatingMode: 'off' }, 9000);
+    expect(b.ok).toBe(true);
+    const cancelled = h.notices.find((n) => n.kind === 'command' && n.phase === 'cancelled');
+    expect(cancelled).toMatchObject({ id: 'a', detail: expect.stringContaining('superseded') });
+    expect(h.slave.activeCommand?.id).toBe('b');
+  });
+
   it('replaces a planned command with a newer one, but not one being uploaded', () => {
     const h = harness();
     h.seed(0);

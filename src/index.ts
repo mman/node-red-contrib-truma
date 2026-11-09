@@ -304,6 +304,42 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
       dryRunFallback: false,
     };
 
+    /**
+     * A safety net under the worker's bookkeeping: a command that has had no
+     * terminal phase long after its timeout is declared over here, so that
+     * the control view's pending command - which every adapter projects over
+     * the real state - cannot outlive the command it stands for.
+     */
+    const sweepStalePending = () => {
+      const limit = settings.commandTimeoutMs + 120_000;
+      for (const [id, origin] of commandOrigins) {
+        if (Date.now() - origin.askedAt < limit) continue;
+        commandOrigins.delete(id);
+        node.warn(
+          `command ${id} had no verdict after ${Math.round(limit / 1000)}s; treating it as over`,
+        );
+        node.send([
+          null,
+          null,
+          {
+            ...origin.msg,
+            topic: 'truma/command',
+            payload: {
+              id,
+              phase: 'unconfirmed',
+              detail: 'no verdict from the worker in time',
+              counters: [],
+              requested: origin.msg.payload,
+              intent: origin.intent,
+              effective: origin.effective,
+              terminal: true,
+              ok: false,
+            },
+          },
+        ]);
+      }
+    };
+
     /** The command in flight as the control view shows it, the newest if several. */
     const pendingCommand = (): PendingCommand | null => {
       let latest: [string, CommandOrigin] | undefined;
@@ -437,6 +473,7 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
       switch (m.type) {
         case 'state':
           onState(m.state);
+          sweepStalePending();
           break;
         case 'events':
           for (const event of m.events) {

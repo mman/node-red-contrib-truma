@@ -66,6 +66,16 @@ export interface PreparedResponse {
   headerTMs?: number;
 }
 
+/** The phases a command does not come back from. */
+export const COMMAND_OVER: readonly CommandPhase[] = [
+  'confirmed',
+  'rejected-by-panel',
+  'unconfirmed',
+  'failed',
+  'cancelled',
+  'rejected',
+];
+
 export type CommandPhase =
   | 'planned'
   | 'uploading'
@@ -464,12 +474,24 @@ export class TrumaSlave {
     });
     if (!checked.ok) return checked;
     const notices: SlaveNotice[] = [];
-    if (this.current && (this.current.phase === 'planned' || this.current.phase === 'uploading')) {
+    if (this.current && !COMMAND_OVER.includes(this.current.phase)) {
       if (this.current.phase === 'uploading') {
         return { ok: false, errors: ['a command is being uploaded; try again in a few seconds'] };
       }
-      // Not yet asked for: the newer request simply replaces it.
-      notices.push(this.setPhase(this.current, 'cancelled', 'replaced by a newer command'));
+      // Every command ends in a terminal phase, or whoever is waiting on it
+      // - the node's pending list, an adapter's optimistic value - waits for
+      // ever. Not yet asked for, the newer request simply replaces it; sent
+      // and awaiting the panel's word, the newer one supersedes it, and the
+      // panel's answer will show in the state either way.
+      notices.push(
+        this.setPhase(
+          this.current,
+          'cancelled',
+          this.current.phase === 'planned'
+            ? 'replaced by a newer command'
+            : 'superseded by a newer command while awaiting confirmation',
+        ),
+      );
     }
     this.current = {
       id,
