@@ -222,10 +222,15 @@ describe('air conditioner controls', () => {
     });
     expect(ask('ac-switch', 'State', 0, cooling).intent).toEqual({ ac: { on: false } });
     expect(ask('ac-mode', 'State', 0, cooling).intent).toEqual({ ac: { on: false } });
-    expect(ask('ac-mode', 'State', 1, idle).intent).toEqual({ ac: { mode: 'auto', fan: 'low' } });
+    // The mode control is the on/off too, so switching on through it names
+    // the setpoint, as the setpoint control shows it: the Aventa's own 22 here.
+    expect(ask('ac-mode', 'State', 1, idle).intent).toEqual({
+      ac: { mode: 'auto', fan: 'low', target: 22 },
+    });
+    // Vent has no setpoint and asks for none.
     expect(ask('ac-mode', 'Dimming', 1, idle).intent).toEqual({ ac: { mode: 'vent', fan: 'low' } });
     expect(ask('ac-mode', 'Dimming', 3, cooling).intent).toEqual({
-      ac: { mode: 'hot', fan: 'mid' },
+      ac: { mode: 'hot', fan: 'mid', target: 22 },
     });
     expect(ask('ac-fan', 'Dimming', 4, cooling).intent).toEqual({ ac: { fan: 'night' } });
     expect(ask('ac-setpoint', 'Dimming', 24, cooling).intent).toEqual({ ac: { target: 24 } });
@@ -341,7 +346,7 @@ describe('a single-choice stepped control, through the adapter loop', () => {
 
   it('turns a tapped step into one command: the Dimming acts, the State that follows is an echo', () => {
     const r = run('ac-mode', [seen(idle), gx('Dimming', 2, 1), gx('State', 1, 2)]);
-    expect(r[1]!.intent).toEqual({ ac: { mode: 'cool', fan: 'low' } });
+    expect(r[1]!.intent).toEqual({ ac: { mode: 'cool', fan: 'low', target: 22 } });
     // Our own projection already shows the switch on, so the GUI's State 1
     // is indistinguishable from the echo of what we sent, and is dropped.
     expect(r[1]!.emit).toMatchObject({ [S]: 1, [D]: 2 });

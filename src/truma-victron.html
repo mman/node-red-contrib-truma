@@ -4,7 +4,7 @@
     color: '#e8a33d',
     defaults: {
       name: { value: '' },
-      role: { value: 'heater-switch', required: true },
+      role: { value: 'heater-mode', required: true },
       output: { value: 'output_1' },
       temperaturePath: { value: 'Temperature' },
       defaultTarget: { value: 18, validate: RED.validators.number() },
@@ -22,21 +22,21 @@
     },
     oneditprepare: function () {
       const roles = [
-        ['heater-switch', 'Heater — toggle on/off'],
-        ['heater-mode', 'Heater — stepped: off | Eco · High · Boost'],
-        ['heater-setpoint', 'Heater — temperature setpoint 0–30 °C (0 = off)'],
-        ['water-mode', 'Water — stepped: off | Eco · Hot · Boost'],
-        ['ac-switch', 'AC — toggle on/off'],
-        ['ac-mode', 'AC — stepped: off | Vent · Cool · Hot · Auto'],
+        ['heater-mode', 'Heating — off | Eco · High · Boost (on/off and level in one)'],
+        ['heater-setpoint', 'Heating — temperature setpoint 0–30 °C'],
+        ['water-mode', 'Water — off | Eco · Hot · Boost'],
+        ['ac-mode', 'AC — off | Vent · Cool · Hot · Auto (on/off and mode in one)'],
         ['ac-fan', 'AC — stepped: off | Low · Mid · High · Night'],
         ['ac-setpoint', 'AC — temperature setpoint 16–30 °C'],
         ['temp-room', 'Temperature sensor — room'],
         ['temp-water', 'Temperature sensor — water heater'],
         ['temp-ac', 'Temperature sensor — air conditioner'],
+        ['heater-switch', 'Heating — separate on/off toggle (optional)'],
+        ['ac-switch', 'AC — separate on/off toggle (optional)'],
       ];
       const select = $('#node-input-role');
       for (const [value, label] of roles) select.append($('<option>').val(value).text(label));
-      select.val(this.role || 'heater-switch');
+      select.val(this.role || 'heater-mode');
       const types = { 1: 'Toggle', 3: 'Temperature setpoint', 4: 'Stepped switch' };
       const temps = { 2: 'Generic', 3: 'Room', 5: 'Water heater' };
       const show = () => {
@@ -150,13 +150,11 @@
     segments from 1, so the legend in the switch's name is still worth keeping.
   </p>
   <dl class="message-properties">
-    <dt>heater-switch <span class="property-type">Toggle</span></dt>
+    <dt>heater-mode <span class="property-type">Stepped: off | 1 Eco · 2 High · 3 Boost</span></dt>
     <dd>
-      Heating on or off. On asks for whatever the setpoint control is showing - the last setpoint,
-      or the <b>Heating default</b> when none has been seen.
+      The heating, whole: off, or on at a level. Switching on asks for whatever the setpoint control
+      is showing - the last setpoint, or the <b>Heating default</b> when none has been seen.
     </dd>
-    <dt>heater-mode <span class="property-type">Stepped: 1 Eco · 2 High · 3 Boost</span></dt>
-    <dd>The heating level.</dd>
     <dt>heater-setpoint <span class="property-type">Temperature setpoint 0–30, step 1</span></dt>
     <dd>
       The room setpoint. Dragging it below 5 switches the heating off, but it never shows zero: off,
@@ -165,15 +163,21 @@
     </dd>
     <dt>water-mode <span class="property-type">Stepped: 1 Eco · 2 Hot · 3 Boost</span></dt>
     <dd>The water level.</dd>
-    <dt>ac-switch <span class="property-type">Toggle</span></dt>
+    <dt>
+      ac-mode <span class="property-type">Stepped: off | 1 Vent · 2 Cool · 3 Hot · 4 Auto</span>
+    </dt>
     <dd>
-      Air conditioner on, in its last mode and at its own setpoint, or off. The <b>AC default</b>
-      applies only before the Aventa has reported one, which it does whether running or not.
+      The air conditioner, whole: off, or on in a mode, at the setpoint its control shows. The
+      <b>AC default</b> applies only before the Aventa has reported one, which it does whether
+      running or not.
     </dd>
-    <dt>ac-mode <span class="property-type">Stepped: 1 Vent · 2 Cool · 3 Hot · 4 Auto</span></dt>
-    <dd>The mode.</dd>
     <dt>ac-fan <span class="property-type">Stepped: 1 Low · 2 Mid · 3 High · 4 Night</span></dt>
     <dd>The fan speed; on its own, ventilation at that speed; its off is the unit off.</dd>
+    <dt>heater-switch, ac-switch <span class="property-type">Toggle, optional</span></dt>
+    <dd>
+      A separate on/off beside the level control, for a layout that wants a large switch. It says
+      nothing the level control's own off does not; the example flow leaves both out.
+    </dd>
     <dt>ac-setpoint <span class="property-type">Temperature setpoint 16–30, step 1</span></dt>
     <dd>The setpoint, with the unit's own sensor shown on the control.</dd>
     <dt>

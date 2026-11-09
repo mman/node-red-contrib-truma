@@ -132,7 +132,11 @@ describe('examples/victron.json', () => {
   const truma = nodes.find((n) => n.type === 'truma-inetbox')!;
 
   it('has one adapter per role, each paired with a Victron node of the kind its spec names', () => {
-    expect(adapters.map((a) => a.role).sort()).toEqual([...VICTRON_ROLES].sort());
+    // Every role but the two separate toggles: a stepped switch has its own
+    // off, so the level controls are the on/off and the toggles would only
+    // repeat them.
+    const inExample = VICTRON_ROLES.filter((r) => r !== 'heater-switch' && r !== 'ac-switch');
+    expect(adapters.map((a) => a.role).sort()).toEqual([...inExample].sort());
     for (const a of adapters) {
       const role = a.role as VictronRole;
       const spec = VICTRON_SPECS[role];

@@ -506,7 +506,7 @@ percent", "what is the water temperature".
 
 ### Victron GX, through node-red-contrib-victron
 
-`examples/victron.json` puts eight controls in the GX switch pane, grouped under "Truma", and
+`examples/victron.json` puts six controls in the GX switch pane, grouped under "Truma", and
 three temperature sensors VRM can graph. The levels are **stepped switches** - an on/off with a
 row of segments beside it - so off is the switch itself and the segments are the levels, and
 tapping a segment while off switches on at that level. Each comes with **Labels**
@@ -521,17 +521,22 @@ shows what its partner must be, should you rebuild one.
 
 | Role              | Victron node                               | What it is                                                                     |
 | ----------------- | ------------------------------------------ | ------------------------------------------------------------------------------ |
-| `heater-switch`   | Virtual Switch, toggle                     | Heating on (at the last setpoint) or off                                       |
-| `heater-mode`     | Virtual Switch, stepped, 3 steps           | off \| 1 Eco · 2 High · 3 Boost                                                |
+| `heater-mode`     | Virtual Switch, stepped, 3 steps           | The heating, whole: off \| 1 Eco · 2 High · 3 Boost; on at the setpoint shown  |
 | `heater-setpoint` | Virtual Switch, temperature setpoint       | 0–30 °C, dragging below 5 switches off; shows the room temperature             |
 | `water-mode`      | Virtual Switch, stepped, 3 steps           | off \| 1 Eco · 2 Hot · 3 Boost                                                 |
-| `ac-switch`       | Virtual Switch, toggle                     | Air conditioner on (in its last mode) or off                                   |
-| `ac-mode`         | Virtual Switch, stepped, 4 steps           | off \| 1 Vent · 2 Cool · 3 Hot · 4 Auto                                        |
+| `ac-mode`         | Virtual Switch, stepped, 4 steps           | The air conditioner, whole: off \| 1 Vent · 2 Cool · 3 Hot · 4 Auto            |
 | `ac-fan`          | Virtual Switch, stepped, 4 steps           | off \| 1 Low · 2 Mid · 3 High · 4 Night; on its own, ventilation at that speed |
 | `ac-setpoint`     | Virtual Switch, temperature setpoint       | 16–30 °C; shows the unit's own sensor                                          |
 | `temp-room`       | Virtual Device, temperature (Room)         | The room temperature                                                           |
 | `temp-water`      | Virtual Device, temperature (Water heater) | The boiler temperature                                                         |
 | `temp-ac`         | Virtual Device, temperature (Generic)      | The air conditioner's sensor                                                   |
+| `heater-switch`   | Virtual Switch, toggle (optional)          | A separate heating on/off beside the level control; it says the same thing     |
+| `ac-switch`       | Virtual Switch, toggle (optional)          | The same for the air conditioner                                               |
+
+A stepped switch has its own off, so the level control _is_ the on/off: tapping Eco switches the
+heating on at the setpoint the setpoint control shows, and its off switches the heating off. The
+two toggles only ever repeated that, which is why the example no longer has them - six controls
+and three sensors, not eight.
 
 **The setpoint controls always show a temperature, never zero.** Off, they show what switching on
 would ask for: the live setpoint if there is one, else the last seen, else the adapter's

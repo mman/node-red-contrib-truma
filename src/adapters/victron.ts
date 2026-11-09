@@ -112,6 +112,13 @@ const stepped = (steps: readonly string[]): VictronSpec => ({
   labels: steppedLabels(steps),
 });
 
+/**
+ * The level controls are the on/off as well: a stepped switch has its own
+ * off, so `heater-mode` and `ac-mode` carry the appliance's whole state and
+ * the example flow uses nothing else to switch it. The two toggles remain for
+ * a layout that wants a separate, large on/off beside them; they say the same
+ * thing twice.
+ */
 export const VICTRON_SPECS: Readonly<Record<VictronRole, VictronSpec>> = {
   'heater-switch': { node: 'virtual-switch', type: SWITCH_TYPE.toggle },
   'heater-mode': stepped(HEATING_LEVELS.map(cap)),
@@ -367,16 +374,23 @@ export function fromDbus(
         memory: m,
       };
     case 'ac-mode': {
+      // The air conditioner's on/off and mode in one control. Switching on
+      // names the setpoint the way the setpoint control shows it - the last
+      // seen, else the default - so the two agree; vent has no setpoint.
+      const acOn = (mode: Exclude<AcModeLabel, 'off'>): Intent => ({
+        ac: {
+          mode,
+          fan: m.acFan,
+          ...(mode === 'vent' ? {} : { target: m.acTarget ?? options.defaultAcTarget }),
+        },
+      });
       if (isState) {
-        return {
-          intent: index === 0 ? { ac: { on: false } } : { ac: { mode: m.acMode, fan: m.acFan } },
-          memory: m,
-        };
+        return { intent: index === 0 ? { ac: { on: false } } : acOn(m.acMode), memory: m };
       }
       const mode = level(AC_MODE_LEVELS);
       if (!mode) return { intent: null, memory: m, note: `no segment ${index}` };
       m.acMode = mode;
-      return { intent: { ac: { mode, fan: m.acFan } }, memory: m };
+      return { intent: acOn(mode), memory: m };
     }
     case 'ac-fan': {
       if (isState) {

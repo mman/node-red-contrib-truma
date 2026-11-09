@@ -38,11 +38,9 @@
     "y": 440,
     "wires": [
       [
-        "vic-heater-switch",
         "vic-heater-mode",
         "vic-heater-setpoint",
         "vic-water-mode",
-        "vic-ac-switch",
         "vic-ac-mode",
         "vic-ac-fan",
         "vic-ac-setpoint",
@@ -52,11 +50,9 @@
       ],
       [],
       [
-        "vic-heater-switch",
         "vic-heater-mode",
         "vic-heater-setpoint",
         "vic-water-mode",
-        "vic-ac-switch",
         "vic-ac-mode",
         "vic-ac-fan",
         "vic-ac-setpoint",
@@ -67,56 +63,23 @@
     ]
   },
   {
-    "id": "vic-heater-switch",
-    "type": "truma-victron",
-    "z": "truma-vic-tab",
-    "name": "heater on/off",
-    "role": "heater-switch",
-    "output": "output_1",
-    "temperaturePath": "Temperature",
-    "revertAfterMs": 240000,
-    "x": 420,
-    "y": 100,
-    "wires": [["sw-heater-switch"], ["truma-vic-node"]]
-  },
-  {
-    "id": "sw-heater-switch",
-    "type": "victron-virtual-switch",
-    "z": "truma-vic-tab",
-    "name": "Heater",
-    "switch_1_type": 1,
-    "switch_1_min": 0,
-    "switch_1_max": "",
-    "switch_1_initial": 0,
-    "switch_1_label": "",
-    "switch_1_unit": "",
-    "switch_1_step": 1,
-    "switch_1_customname": "Heater",
-    "switch_1_group": "Truma",
-    "switch_1_include_measurement": false,
-    "outputs": 2,
-    "x": 740,
-    "y": 100,
-    "wires": [[], ["vic-heater-switch"]]
-  },
-  {
     "id": "vic-heater-mode",
     "type": "truma-victron",
     "z": "truma-vic-tab",
-    "name": "heater level",
+    "name": "heating",
     "role": "heater-mode",
     "output": "output_1",
     "temperaturePath": "Temperature",
     "revertAfterMs": 240000,
     "x": 420,
-    "y": 160,
+    "y": 100,
     "wires": [["sw-heater-mode"], ["truma-vic-node"]]
   },
   {
     "id": "sw-heater-mode",
     "type": "victron-virtual-switch",
     "z": "truma-vic-tab",
-    "name": "Heater level 1 Eco · 2 High · 3 Boost",
+    "name": "Heating 1 Eco · 2 High · 3 Boost",
     "switch_1_type": 4,
     "switch_1_min": 0,
     "switch_1_max": 3,
@@ -124,12 +87,12 @@
     "switch_1_label": "[\"/off\",\"Eco\",\"High\",\"Boost\"]",
     "switch_1_unit": "",
     "switch_1_step": 1,
-    "switch_1_customname": "Heater level 1 Eco · 2 High · 3 Boost",
+    "switch_1_customname": "Heating 1 Eco · 2 High · 3 Boost",
     "switch_1_group": "Truma",
     "switch_1_include_measurement": false,
     "outputs": 3,
     "x": 760,
-    "y": 160,
+    "y": 100,
     "wires": [[], ["vic-heater-mode"], ["vic-heater-mode"]]
   },
   {
@@ -142,7 +105,7 @@
     "temperaturePath": "Temperature",
     "revertAfterMs": 240000,
     "x": 430,
-    "y": 220,
+    "y": 170,
     "wires": [["sw-heater-setpoint"], ["truma-vic-node"]]
   },
   {
@@ -162,7 +125,7 @@
     "switch_1_include_measurement": true,
     "outputs": 2,
     "x": 740,
-    "y": 220,
+    "y": 170,
     "wires": [[], ["vic-heater-setpoint"]]
   },
   {
@@ -175,7 +138,7 @@
     "temperaturePath": "Temperature",
     "revertAfterMs": 240000,
     "x": 420,
-    "y": 300,
+    "y": 240,
     "wires": [["sw-water-mode"], ["truma-vic-node"]]
   },
   {
@@ -195,60 +158,27 @@
     "switch_1_include_measurement": false,
     "outputs": 3,
     "x": 760,
-    "y": 300,
+    "y": 240,
     "wires": [[], ["vic-water-mode"], ["vic-water-mode"]]
-  },
-  {
-    "id": "vic-ac-switch",
-    "type": "truma-victron",
-    "z": "truma-vic-tab",
-    "name": "AC on/off",
-    "role": "ac-switch",
-    "output": "output_1",
-    "temperaturePath": "Temperature",
-    "revertAfterMs": 240000,
-    "x": 410,
-    "y": 380,
-    "wires": [["sw-ac-switch"], ["truma-vic-node"]]
-  },
-  {
-    "id": "sw-ac-switch",
-    "type": "victron-virtual-switch",
-    "z": "truma-vic-tab",
-    "name": "Air conditioner",
-    "switch_1_type": 1,
-    "switch_1_min": 0,
-    "switch_1_max": "",
-    "switch_1_initial": 0,
-    "switch_1_label": "",
-    "switch_1_unit": "",
-    "switch_1_step": 1,
-    "switch_1_customname": "Air conditioner",
-    "switch_1_group": "Truma",
-    "switch_1_include_measurement": false,
-    "outputs": 2,
-    "x": 740,
-    "y": 380,
-    "wires": [[], ["vic-ac-switch"]]
   },
   {
     "id": "vic-ac-mode",
     "type": "truma-victron",
     "z": "truma-vic-tab",
-    "name": "AC mode",
+    "name": "AC",
     "role": "ac-mode",
     "output": "output_1",
     "temperaturePath": "Temperature",
     "revertAfterMs": 240000,
     "x": 410,
-    "y": 440,
+    "y": 310,
     "wires": [["sw-ac-mode"], ["truma-vic-node"]]
   },
   {
     "id": "sw-ac-mode",
     "type": "victron-virtual-switch",
     "z": "truma-vic-tab",
-    "name": "AC mode 1 Vent · 2 Cool · 3 Hot · 4 Auto",
+    "name": "AC 1 Vent · 2 Cool · 3 Hot · 4 Auto",
     "switch_1_type": 4,
     "switch_1_min": 0,
     "switch_1_max": 4,
@@ -256,12 +186,12 @@
     "switch_1_label": "[\"/off\",\"Vent\",\"Cool\",\"Hot\",\"Auto\"]",
     "switch_1_unit": "",
     "switch_1_step": 1,
-    "switch_1_customname": "AC mode 1 Vent · 2 Cool · 3 Hot · 4 Auto",
+    "switch_1_customname": "AC 1 Vent · 2 Cool · 3 Hot · 4 Auto",
     "switch_1_group": "Truma",
     "switch_1_include_measurement": false,
     "outputs": 3,
     "x": 770,
-    "y": 440,
+    "y": 310,
     "wires": [[], ["vic-ac-mode"], ["vic-ac-mode"]]
   },
   {
@@ -274,7 +204,7 @@
     "temperaturePath": "Temperature",
     "revertAfterMs": 240000,
     "x": 410,
-    "y": 500,
+    "y": 380,
     "wires": [["sw-ac-fan"], ["truma-vic-node"]]
   },
   {
@@ -294,7 +224,7 @@
     "switch_1_include_measurement": false,
     "outputs": 3,
     "x": 760,
-    "y": 500,
+    "y": 380,
     "wires": [[], ["vic-ac-fan"], ["vic-ac-fan"]]
   },
   {
@@ -307,7 +237,7 @@
     "temperaturePath": "Temperature",
     "revertAfterMs": 240000,
     "x": 420,
-    "y": 560,
+    "y": 450,
     "wires": [["sw-ac-setpoint"], ["truma-vic-node"]]
   },
   {
@@ -327,7 +257,7 @@
     "switch_1_include_measurement": true,
     "outputs": 2,
     "x": 740,
-    "y": 560,
+    "y": 450,
     "wires": [[], ["vic-ac-setpoint"]]
   },
   {
@@ -340,7 +270,7 @@
     "temperaturePath": "Temperature",
     "revertAfterMs": 240000,
     "x": 430,
-    "y": 640,
+    "y": 520,
     "wires": [["dev-temp-room"], ["truma-vic-node"]]
   },
   {
@@ -353,7 +283,7 @@
     "default_values": true,
     "outputs": 1,
     "x": 740,
-    "y": 640,
+    "y": 520,
     "wires": [[]]
   },
   {
@@ -366,7 +296,7 @@
     "temperaturePath": "Temperature",
     "revertAfterMs": 240000,
     "x": 430,
-    "y": 700,
+    "y": 590,
     "wires": [["dev-temp-water"], ["truma-vic-node"]]
   },
   {
@@ -379,7 +309,7 @@
     "default_values": true,
     "outputs": 1,
     "x": 740,
-    "y": 700,
+    "y": 590,
     "wires": [[]]
   },
   {
@@ -392,7 +322,7 @@
     "temperaturePath": "Temperature",
     "revertAfterMs": 240000,
     "x": 460,
-    "y": 760,
+    "y": 660,
     "wires": [["dev-temp-ac"], ["truma-vic-node"]]
   },
   {
@@ -405,7 +335,7 @@
     "default_values": true,
     "outputs": 1,
     "x": 760,
-    "y": 760,
+    "y": 660,
     "wires": [[]]
   }
 ]
