@@ -9,6 +9,16 @@ box's place so a flow can change those settings.
 > transmits only after the node has listened for another iNet box and heard none, and stops the
 > moment anything suggests one. See [Controlling the heater](#controlling-the-heater).
 
+> [!NOTE]
+> Truma is a registered trademark of Truma Gerätetechnik GmbH & Co. KG. This project is an
+> independent, community-built effort that is not endorsed by, affiliated with or supported by
+> Truma, and the name is used only to say which hardware it talks to.
+
+> [!NOTE]
+> This is a research project. It puts a device of your own on the LIN bus of a gas appliance,
+> which Truma's terms treat as an unapproved modification: defects attributed to it fall outside
+> their warranty.
+
 ## Why
 
 - **The settings a Truma Combi actually holds are not on the display frames.** They are
