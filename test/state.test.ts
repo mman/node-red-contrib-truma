@@ -119,6 +119,24 @@ describe('applyEvents', () => {
     expect(state.settings.clockSource).toMatchObject({ code: 2, label: 'inetbox' });
   });
 
+  it('keeps the panel’s clock when the box writes one: a write is a request, not the time', () => {
+    const state = decode([
+      ...transferFrames(
+        LIN_ID.TP_MASTER_TO_SLAVE,
+        SID.DOWNLOAD,
+        statusBuffer(COMMAND_TIME.cid, 1, timePayload(14, 5, 30)),
+      ),
+      // The box's upload answers the request-upload service: SID 0xBA + 0x40.
+      ...transferFrames(
+        LIN_ID.TP_SLAVE_TO_MASTER,
+        0xfa,
+        statusBuffer(COMMAND_TIME.cidWrite, 2, timePayload(9, 7, 5)),
+      ),
+    ]);
+    expect(state.settings.wallTime).toBe('14:05:30');
+    expect(state.meta.seenCids).toEqual([COMMAND_TIME.cidWrite, COMMAND_TIME.cid]);
+  });
+
   it('assembles the timer window from its four bytes', () => {
     const payload = encodeFieldsFull(COMMAND_TIMER, {
       timer_active: 1,

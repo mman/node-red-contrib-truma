@@ -388,9 +388,12 @@ export function applyEvent(state: TrumaState, event: TrumaEvent): TrumaState {
       const unknown = { ...state.unknown };
       // The AC and energy read forms only repeat the settings buffer; the
       // box's write forms of them are what it asked for, not what is set.
+      // The same for a clock write: the time is the panel's until it says so.
       const mappings =
         buffer.form === 'write' &&
-        (buffer.spec.cid === COMMAND_AC.cid || buffer.spec.cid === COMMAND_ENERGY.cid)
+        (buffer.spec.cid === COMMAND_AC.cid ||
+          buffer.spec.cid === COMMAND_ENERGY.cid ||
+          buffer.spec.cid === COMMAND_TIME.cid)
           ? {}
           : (MAPPINGS_BY_CID[buffer.spec.cid] ?? {});
 
@@ -406,7 +409,7 @@ export function applyEvent(state: TrumaState, event: TrumaEvent): TrumaState {
       }
 
       // Fields assembled from several bytes, which no single mapping can do.
-      if (buffer.spec.cid === COMMAND_TIME.cid) {
+      if (buffer.spec.cid === COMMAND_TIME.cid && buffer.form !== 'write') {
         const h = raw.wall_time_hours;
         const m = raw.wall_time_minutes;
         const s = raw.wall_time_seconds;

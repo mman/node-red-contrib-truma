@@ -10,6 +10,7 @@
       confirmActive: { value: false },
       persist: { value: false },
       defaultTargetTempRoom: { value: 18, validate: RED.validators.number() },
+      defaultTargetTempAc: { value: 25, validate: RED.validators.number() },
       commandTimeoutS: { value: 120, validate: RED.validators.number() },
       exclusivity: { value: true },
       emitOnChange: { value: true },
@@ -92,6 +93,15 @@
       <input type="text" id="node-input-defaultTargetTempRoom" style="width: 60px" />
       <span style="margin-left: 8px; color: #888"
         >°C; used when a heating mode is set without a target</span
+      >
+    </div>
+    <div class="form-row">
+      <label for="node-input-defaultTargetTempAc"
+        ><i class="fa fa-snowflake-o"></i> AC default target</label
+      >
+      <input type="text" id="node-input-defaultTargetTempAc" style="width: 60px" />
+      <span style="margin-left: 8px; color: #888"
+        >°C; used when the air conditioner is switched on without a target</span
       >
     </div>
     <div class="form-row">
@@ -237,7 +247,12 @@
       is validated and refused with an error if anything is wrong; nothing reaches the bus until it
       is merged into the settings the CP Plus itself last pushed, so a command sent before any
       settings have been seen is refused too. <code>{"command":"enable-tx"}</code> re-runs the
-      collision guard after transmission was disabled.
+      collision guard after transmission was disabled. <code>{"clock":"now"}</code> sets the CP Plus
+      clock to this host's local time, and <code>{"clock":"14:05"}</code> (or
+      <code>"14:05:30"</code>) to a given one, once the panel has pushed its clock; it is refused
+      while a command is in flight, and the verdict comes on output 3 with <code>clock</code> in
+      place of <code>intent</code>. An inject node with that payload, once two minutes after start
+      and then every 24 hours, keeps the panel right.
     </dd>
   </dl>
 
@@ -292,7 +307,9 @@
           reports the values that were sent; or <code>rejected-by-panel</code>,
           <code>unconfirmed</code>, <code>stalled</code>, <code>failed</code>,
           <code>cancelled</code>, or <code>rejected</code> - refused at the input, in passive or
-          dry-run mode or with no worker, and never sent. The message carries the properties of the
+          dry-run mode or with no worker, and never sent. A command a newer one carries forward
+          reports <code>merged</code> with <code>mergedInto</code>, which is not terminal: the newer
+          command's verdict is then repeated under its id. The message carries the properties of the
           input message that asked, so a flow can correlate them.
         </dd>
       </dl>

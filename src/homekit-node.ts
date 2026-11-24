@@ -205,7 +205,7 @@ export function registerTrumaHomekit(RED: NodeAPI): void {
 
     node.on('input', (msg, send, done) => {
       const tMs = Date.now();
-      const tagged = msg as NodeMessage & { [TAG]?: { node?: string } };
+      const tagged = msg as NodeMessage & { [TAG]?: { node?: string; seq?: number } };
       if (msg.topic === 'truma/state') {
         const control = (msg.payload as { control?: TrumaControl } | undefined)?.control;
         if (!control) {
@@ -222,6 +222,7 @@ export function registerTrumaHomekit(RED: NodeAPI): void {
               ok: p.ok === true,
               detail: p.detail ?? '',
               mine: tagged[TAG]?.node === node.id,
+              seq: tagged[TAG]?.seq,
               tMs,
             },
             send,

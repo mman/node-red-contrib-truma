@@ -200,10 +200,10 @@ function learn(control: TrumaControl, memory: HomekitMemory): HomekitMemory {
   m.roomTarget = control.heating.target ?? control.heating.nextTarget ?? m.roomTarget;
   if (control.water.mode !== null && control.water.mode !== 'off')
     m.waterOnMode = control.water.mode;
-  // Only while running: switched off, frame 0x17 reports `low` whatever the
-  // fan was, and the last speed actually chosen is the better memory.
-  if (control.ac.on && control.ac.fan && control.ac.fan in AC_SPEED)
-    m.acFan = control.ac.fan as AcFanLabel;
+  // While running, the speed frame 0x17 reports; switched off it reports
+  // `low` whatever the fan was, and the node holds the one last run at.
+  const fan = control.ac.on ? control.ac.fan : control.ac.nextFan;
+  if (fan && fan in AC_SPEED) m.acFan = fan as AcFanLabel;
   m.acTarget =
     (control.ac.on ? control.ac.target : null) ??
     control.ac.nextTarget ??
@@ -307,7 +307,6 @@ export function fromCharacteristics(
   chars: Characteristics,
   control: TrumaControl,
   memory: HomekitMemory,
-  options: HomekitOptions,
 ): { intent: Intent | null; memory: HomekitMemory; note?: string } {
   // What the heater is doing now is the best memory of all: a request to
   // change one thing keeps everything else as it is.
@@ -318,12 +317,15 @@ export function fromCharacteristics(
   const speed = num(chars.RotationSpeed);
 
   switch (role) {
+    // A temperature goes with the request only when this message chose
+    // one: switching on names none, and the truma node fills in the next
+    // setpoint it holds - which every control shows, and none has to copy.
     case 'room-thermostat': {
       if (targetTemp !== null) m.roomTarget = Math.round(targetTemp);
       if (targetState === THERMOSTAT_OFF) return { intent: { heating: { on: false } }, memory: m };
-      const target = m.roomTarget ?? options.defaultTarget;
+      const chosen = targetTemp !== null ? { target: Math.round(targetTemp) } : {};
       if (targetState === THERMOSTAT_HEAT) {
-        return { intent: { heating: { on: true, target } }, memory: m };
+        return { intent: { heating: { on: true, ...chosen } }, memory: m };
       }
       if (targetTemp !== null) {
         // The Home app does not offer the dial while a thermostat is off, so
@@ -331,22 +333,21 @@ export function fromCharacteristics(
         // whose first half was refused a moment ago, or an automation
         // asking for both. Either way it means on, at that temperature -
         // and if it is refused again, the dial goes back with the mode.
-        if (!control.heating.on) return { intent: { heating: { on: true, target } }, memory: m };
-        return { intent: { heating: { target } }, memory: m };
+        if (!control.heating.on) return { intent: { heating: { on: true, ...chosen } }, memory: m };
+        return { intent: { heating: chosen }, memory: m };
       }
       return { intent: null, memory: m };
     }
 
     case 'room-fan': {
-      // The level, at the setpoint the thermostat shows; off is the heating off.
-      const target = m.roomTarget ?? options.defaultTarget;
+      // The level; off is the heating off.
       if (active === INACTIVE) return { intent: { heating: { on: false } }, memory: m };
       if (speed !== null) {
         const mode = heatingModeFromSpeed(speed);
         if (mode === 'off') return { intent: { heating: { on: false } }, memory: m };
-        return { intent: { heating: { mode, target } }, memory: m };
+        return { intent: { heating: { mode } }, memory: m };
       }
-      if (active === ACTIVE) return { intent: { heating: { on: true, target } }, memory: m };
+      if (active === ACTIVE) return { intent: { heating: { on: true } }, memory: m };
       return { intent: null, memory: m };
     }
 
@@ -364,16 +365,17 @@ export function fromCharacteristics(
 
     case 'ac-thermostat': {
       // Off, or on: cool from off, and a change while the unit runs keeps
-      // the mode it is in, even hot or auto from the panel. The fan speed is
-      // the one last seen running. A temperature on a unit that is off
-      // switches it on, as on the other thermostats.
+      // the mode it is in, even hot or auto from the panel. The fan and the
+      // setpoint are the truma node's to fill, unless this message chose
+      // one. A temperature on a unit that is off switches it on, as on the
+      // other thermostats.
       if (targetTemp !== null) m.acTarget = Math.round(targetTemp);
       if (targetState === THERMOSTAT_OFF) return { intent: { ac: { on: false } }, memory: m };
       if (targetState === null && targetTemp === null) return { intent: null, memory: m };
       const conditioning = control.ac.on === true && control.ac.mode !== 'vent';
       const mode: AcModeLabel = conditioning ? (control.ac.mode as AcModeLabel) : 'cool';
-      const ac: NonNullable<Intent['ac']> = { mode, fan: m.acFan };
-      if (m.acTarget !== null) ac.target = m.acTarget;
+      const ac: NonNullable<Intent['ac']> = { mode };
+      if (targetTemp !== null) ac.target = Math.round(targetTemp);
       return { intent: { ac }, memory: m };
     }
 
@@ -388,10 +390,10 @@ export function fromCharacteristics(
         if (speed !== null) return { intent: { ac: { fan: m.acFan } }, memory: m };
         return { intent: null, memory: m };
       }
-      // The fan on its own, with the unit otherwise off: that is ventilation.
-      if (active === ACTIVE || speed !== null) {
-        return { intent: { ac: { mode: 'vent', fan: m.acFan } }, memory: m };
-      }
+      // The fan on its own, with the unit otherwise off: that is ventilation,
+      // at the speed chosen here, or at the one the truma node holds.
+      if (speed !== null) return { intent: { ac: { mode: 'vent', fan: m.acFan } }, memory: m };
+      if (active === ACTIVE) return { intent: { ac: { mode: 'vent' } }, memory: m };
       return { intent: null, memory: m };
     }
 
@@ -441,7 +443,7 @@ export function homekitMapping(
   return {
     ready: (control) => homekitReady(role, control),
     toOut: (control, memory) => toCharacteristics(role, control, memory, options),
-    fromIn: (chars, control, memory) => fromCharacteristics(role, chars, control, memory, options),
+    fromIn: (chars, control, memory) => fromCharacteristics(role, chars, control, memory),
     echo: (chars, lastOut, recent) =>
       sameAsLastOut(chars, lastOut) ||
       (Object.keys(chars).length > 0 &&

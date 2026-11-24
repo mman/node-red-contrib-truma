@@ -320,9 +320,11 @@ export const COMMAND_AC_TIMER: CommandSpec = {
 };
 
 /**
- * The CP Plus wall clock. The write form is a prefix of the read form, but no
- * capture has ever carried one: the clock is set on the panel, and the iNet
- * box never writes it, not even when the app reconnects over Bluetooth.
+ * The CP Plus wall clock. The write form has the read form's layout, but no
+ * capture of the real box has ever carried one: the clock is set on the panel,
+ * and the iNet box never writes it, not even when the app reconnects over
+ * Bluetooth. This project does write it, on request, the way inetbox.py does:
+ * the last push with the time of day replaced; see command.ts `clockUpload`.
  */
 export const COMMAND_TIME: CommandSpec = {
   cid: 0x15,

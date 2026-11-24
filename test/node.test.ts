@@ -14,8 +14,9 @@ import {
   type FakeWritablePort,
 } from './fake-port.js';
 import { ScriptedMaster } from './scripted-master.js';
-import { displayFrames, sessionBytes, wireHeader } from './session.js';
+import { displayFrames, sessionBytes, timePayload, wireHeader } from './session.js';
 import { LIN_ID } from '../src/lin/pid.js';
+import { COMMAND_TIME } from '../src/truma/fields.js';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -107,8 +108,18 @@ describe('readSettings', () => {
       emitFrames: false,
       logFrames: false,
       minIntervalMs: 1000,
+      defaultTargetTempRoom: 18,
+      defaultTargetTempAc: 25,
     });
     expect(settings.captureFile).toBeUndefined();
+  });
+
+  it('keeps the default targets inside what the panel offers', () => {
+    const def = { id: 'x', type: 'truma-inetbox', z: '', name: '' };
+    expect(readSettings({ ...def, defaultTargetTempAc: '19' }).defaultTargetTempAc).toBe(19);
+    expect(readSettings({ ...def, defaultTargetTempAc: '10' }).defaultTargetTempAc).toBe(16);
+    expect(readSettings({ ...def, defaultTargetTempAc: '40' }).defaultTargetTempAc).toBe(30);
+    expect(readSettings({ ...def, defaultTargetTempAc: '' }).defaultTargetTempAc).toBe(25);
   });
 
   it('coerces the strings the editor hands back', () => {
@@ -472,6 +483,28 @@ describe('parseInput', () => {
     expect(parseInput({ remember: {} })).toMatchObject({ kind: 'invalid' });
   });
 
+  it('takes a clock write, which stands on its own', () => {
+    expect(parseInput({ clock: 'now' })).toEqual({ kind: 'clock', clock: 'now' });
+    expect(parseInput({ clock: '14:05' })).toEqual({
+      kind: 'clock',
+      clock: { hours: 14, minutes: 5, seconds: 0 },
+    });
+    expect(parseInput({ clock: '14:05:30' })).toEqual({
+      kind: 'clock',
+      clock: { hours: 14, minutes: 5, seconds: 30 },
+    });
+    expect(parseInput({ clock: '25:00' })).toMatchObject({
+      kind: 'invalid',
+      error: expect.stringContaining('not a time of day'),
+    });
+    expect(parseInput({ clock: true })).toMatchObject({ kind: 'invalid' });
+    // Not merged with a setpoint, so it cannot ride in the same message.
+    expect(parseInput({ clock: 'now', heating: { on: true } })).toMatchObject({
+      kind: 'invalid',
+      error: expect.stringContaining('heating'),
+    });
+  });
+
   it('refuses anything it does not understand, with a reason', () => {
     expect(parseInput('warmer')).toMatchObject({
       kind: 'invalid',
@@ -569,6 +602,36 @@ describe('truma-inetbox node in dry-run and active modes', () => {
     expect(String((commands[0]!.payload as { detail: string }).detail)).toContain('passive mode');
   });
 
+  it('refuses a clock write in passive mode the same way, with the time it would have sent', async () => {
+    usePorts({ bytes: displayFrames(), chunking: 8, intervalMs: 1 });
+    await helper.load(registerTrumaInetbox, flow(fast));
+    const n1 = helper.getNode('n1');
+    const commands = received(helper.getNode('commands'));
+    const errors: string[] = [];
+    n1.on('call:error', ((call: { args: unknown[] }) =>
+      errors.push(String(call.args[0]))) as never);
+    n1.receive({ payload: { clock: 'now' }, tag: 'sync' });
+    await waitFor(() => errors.find((e) => e.includes('passive mode')));
+    await waitFor(() => commands[0]);
+    expect(commands[0]).toMatchObject({
+      topic: 'truma/command',
+      tag: 'sync',
+      payload: {
+        phase: 'rejected',
+        terminal: true,
+        ok: false,
+        counters: [],
+        requested: { clock: 'now' },
+        clock: {
+          hours: expect.any(Number),
+          minutes: expect.any(Number),
+          seconds: expect.any(Number),
+        },
+      },
+    });
+    expect(commands[0]!.payload).not.toHaveProperty('intent');
+  });
+
   it('runs an unconfirmed active node as dry-run, and says so', async () => {
     // Unanswered data-pending polls between the display frames: the bus is
     // empty of iNet boxes, so the guard passes and the status shows the mode.
@@ -622,7 +685,11 @@ describe('truma-inetbox node in dry-run and active modes', () => {
       heating: { on: true, target: 19 },
       water: { mode: 'eco' },
     });
-    expect(planned.intent).toEqual({ heating: { on: true, target: 19 }, water: { mode: 'eco' } });
+    // The intent as the node holds it: the whole of what is asked, mode resolved.
+    expect(planned.intent).toEqual({
+      heating: { on: true, mode: 'eco', target: 19 },
+      water: { mode: 'eco' },
+    });
     expect(planned.effective).toEqual({
       heatingMode: 'eco',
       targetTempRoom: 19,
@@ -670,6 +737,290 @@ describe('truma-inetbox node in dry-run and active modes', () => {
       .control;
     expect(control.heating).toMatchObject({ on: true, mode: 'eco', target: 19 });
     expect(control.water).toMatchObject({ mode: 'eco', target: 40 });
+  }, 15_000);
+
+  /** A CP Plus that has let the guard pass and pushed its settings, heating off. */
+  async function activeMaster(settingsOverrides: Record<string, number>) {
+    const rw = useWritable({ bytes: [] });
+    await helper.load(registerTrumaInetbox, flow({ ...fast, mode: 'active', confirmActive: true }));
+    const n1 = helper.getNode('n1');
+    const commands = received(helper.getNode('commands'));
+    const states = received(helper.getNode('state'));
+    const statuses = trackStatus(n1);
+    await waitFor(() => (rw[0]?.isOpen ? true : undefined));
+    const master = new ScriptedMaster(rw[0] as FakeWritablePort);
+    await waitFor(() => statuses.find((s) => s.text?.includes('listening')));
+    for (let i = 0; i < 4; i++) {
+      await master.poll18();
+      await master.display();
+    }
+    await new Promise((r) => setTimeout(r, 600));
+    expect(toHexBytes((await master.poll18())!)).toBe('fe ff ff ff ff ff ff ff 28');
+    await master.pushSettings(settingsOverrides);
+    const phase = (m: Record<string, unknown>) => (m.payload as { phase: string }).phase;
+    const byTag = (tag: string) => commands.filter((m) => m.tag === tag).map(phase);
+    const lastByTag = (tag: string) =>
+      commands.filter((m) => m.tag === tag).at(-1)!.payload as Record<string, unknown>;
+    type Control = { pending: { intent: unknown } | null; heating: Record<string, unknown> };
+    const control = () => (states.at(-1)!.payload as { control: Control }).control;
+    const pendingIs = (intent: unknown) =>
+      waitFor(() =>
+        control().pending !== null &&
+        JSON.stringify(control().pending!.intent) === JSON.stringify(intent)
+          ? true
+          : undefined,
+      );
+    const uploadAndConfirm = async (push: Record<string, number>) => {
+      expect(toHexBytes((await master.poll18())!)).toBe('ff ff ff ff ff ff ff ff 27');
+      for (let k = 0; k < 4; k++) {
+        expect(await master.requestUpload(), `buffer ${k}`).toHaveLength(7);
+      }
+      for (let c = 1; c <= 4; c++) await master.acknowledge(c);
+      await master.pushSettings(push);
+    };
+    return { n1, commands, master, phase, byTag, lastByTag, control, pendingIs, uploadAndConfirm };
+  }
+
+  it('one desired state: three moves in quick succession become one command, and all get its verdict', async () => {
+    // Fan to High, 22 on the dial, the switch on: one thing, three moves,
+    // faster than the CP Plus asks for the upload. Each request is laid over
+    // the one pending; the earlier ones end merged, not cancelled, and the
+    // verdict of the one that went to the bus is theirs too.
+    const m = await activeMaster({ heating_mode: 0, target_temp_room: 0 });
+    m.n1.receive({ payload: { heating: { mode: 'high' } }, tag: 'first' });
+    m.n1.receive({ payload: { heating: { target: 22 } }, tag: 'second' });
+    m.n1.receive({ payload: { heating: { on: true } }, tag: 'third' });
+    await waitFor(() => (m.byTag('second').includes('merged') ? true : undefined));
+    expect(m.byTag('first')).toEqual(['planned', 'merged']);
+    expect(m.byTag('second')).toEqual(['planned', 'merged']);
+    expect(m.byTag('third')).toEqual(['planned']);
+    // The first was folded into the second, and travelled with it into the third.
+    for (const tag of ['first', 'second']) {
+      expect(m.lastByTag(tag)).toMatchObject({
+        terminal: false,
+        ok: null,
+        mergedInto: expect.stringMatching(tag === 'first' ? /-2$/ : /-3$/),
+      });
+    }
+    expect((m.lastByTag('third') as { absorbed: string[] }).absorbed).toHaveLength(2);
+    // The control view shows the whole of it as pending - the first's High
+    // kept under the second's 22, the mode the third's "on" would otherwise
+    // have reset to eco - over the bus's values, which no request touches.
+    await m.pendingIs({ heating: { on: true, mode: 'high', target: 22 } });
+    expect(m.control().heating).toMatchObject({ on: false, target: null });
+
+    // One upload sequence; the confirming push proves the bytes: high, 22.
+    await m.uploadAndConfirm({ target_temp_room: tempToCode(22), heating_mode: 10 });
+    await waitFor(() => (m.byTag('third').at(-1) === 'confirmed' ? true : undefined));
+    await waitFor(() => (m.byTag('first').at(-1) === 'confirmed' ? true : undefined));
+    for (const tag of ['first', 'second']) {
+      expect(m.byTag(tag)).toEqual(['planned', 'merged', 'confirmed']);
+      // The verdict is the carrier's throughout: what went to the bus was
+      // high at 22, not the 18 the first request was filled in with.
+      expect(m.lastByTag(tag)).toMatchObject({
+        terminal: true,
+        ok: true,
+        mergedInto: expect.stringMatching(/-3$/),
+        intent: { heating: { on: true, mode: 'high', target: 22 } },
+        effective: { heatingMode: 'high', targetTempRoom: 22 },
+      });
+    }
+    await waitFor(() =>
+      m.control().pending === null && m.control().heating.on ? true : undefined,
+    );
+    expect(m.control().heating).toMatchObject({ on: true, mode: 'high', target: 22 });
+  }, 15_000);
+
+  it('sends boost as high while the room is not 10 °C below the target, and says so', async () => {
+    // The fixture's CP Plus reports the room at 21 °C; the heating is off and
+    // the node's default target is 18. Boost from the GX would be taken by
+    // the panel and dropped again forty seconds later - so high goes up.
+    const m = await activeMaster({ heating_mode: 0, target_temp_room: 0 });
+    const logs: string[] = [];
+    m.n1.on('call:log', ((call: { args: unknown[] }) => logs.push(String(call.args[0]))) as never);
+    m.n1.receive({ payload: { heating: { mode: 'boost' } }, tag: 'boost' });
+    await waitFor(() => (m.byTag('boost').length > 0 ? true : undefined));
+    expect(m.lastByTag('boost')).toMatchObject({
+      requested: { heating: { mode: 'boost' } },
+      intent: { heating: { on: true, mode: 'high', target: 18 } },
+      effective: { heatingMode: 'high', targetTempRoom: 18 },
+    });
+    expect(logs.some((l) => l.includes('boost asked for, high sent'))).toBe(true);
+    expect((m.lastByTag('boost') as { applied: string[] }).applied).toEqual([
+      expect.stringContaining('boost asked for, high sent'),
+    ]);
+    await m.pendingIs({ heating: { on: true, mode: 'high', target: 18 } });
+    // The dial moves while it waits. What the boost request asked for, as
+    // sent, is high - so high at 20 carries it forward: merged, not
+    // cancelled, and the tile that showed boost settles on the verdict.
+    m.n1.receive({ payload: { heating: { target: 20 } }, tag: 'second' });
+    await waitFor(() => (m.byTag('boost').includes('merged') ? true : undefined));
+    expect(m.byTag('boost')).toEqual(['planned', 'merged']);
+    await m.pendingIs({ heating: { on: true, mode: 'high', target: 20 } });
+    await m.uploadAndConfirm({ target_temp_room: tempToCode(20), heating_mode: 10 });
+    await waitFor(() => (m.byTag('boost').at(-1) === 'confirmed' ? true : undefined));
+    expect(m.byTag('second').at(-1)).toBe('confirmed');
+    expect((m.lastByTag('boost') as { applied: string[] }).applied).toEqual([
+      expect.stringContaining('boost asked for, high sent'),
+    ]);
+    // The paper trail, at the default log level: what was asked and written,
+    // what became of it, and what the panel then reported - with the command
+    // in flight named, so the change is not mistaken for the panel's own.
+    const trail = (re: RegExp) => logs.some((l) => re.test(l));
+    expect(
+      trail(/^command \S+ from flow: heating boost → writing heating high 18 °C \(boost asked for/),
+    ).toBe(true);
+    expect(trail(/^command \S+ from flow: heating 20 °C → writing heating high 20 °C$/)).toBe(true);
+    expect(trail(/^command \S+ merged into \S+$/)).toBe(true);
+    // The change is named with the command it belongs to - still in flight,
+    // or just confirmed on the very push that carries it, whichever the
+    // worker reported first - rather than left to look like the panel's own.
+    expect(
+      trail(
+        /^CP Plus: heating off → high, room target off → 20 °C \(command \S+ (in flight|confirmed)\)$/,
+      ),
+    ).toBe(true);
+    // The note is part of the command's line, not a line of its own.
+    expect(logs.filter((l) => l.startsWith('boost asked for'))).toEqual([]);
+    expect(trail(/^command \S+ confirmed after [\d.]+s: the CP Plus now reports/)).toBe(true);
+    expect(trail(/^command \S+ confirmed with \S+$/)).toBe(true);
+    // And nothing about the phases in between.
+    expect(trail(/uploading|awaiting-ack|acked/)).toBe(false);
+  }, 15_000);
+
+  it('switches the AC on at the default setpoint when nothing has named one', async () => {
+    // A fresh node has no AC setpoint from a UI or from the unit; the switch-on
+    // must still carry one, or the upload would ask for 0 °C.
+    const m = await activeMaster({ heating_mode: 0, target_temp_room: 0 });
+    const nextTarget = () =>
+      (m.control() as unknown as { ac: { nextTarget: number } }).ac.nextTarget;
+    expect(nextTarget()).toBe(25);
+    // The Aventa parks its last setpoint in frame 0x17 while off - seen on
+    // the real bus as "AC off, fan low, target 22 °C" thirty seconds after a
+    // restart. That is the unit's memory, not a choice made here: the default
+    // stands, and the tiles keep showing it.
+    await m.master.frame(LIN_ID.AC_STATUS, [0x9a, 0x0b, 0x86, 0x0b, 0x71, 0x00, 0x00, 0xff]);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(nextTarget()).toBe(25);
+    m.n1.receive({ payload: { ac: { on: true } }, tag: 'ac' });
+    await waitFor(() => (m.byTag('ac').length > 0 ? true : undefined));
+    expect(m.lastByTag('ac')).toMatchObject({
+      requested: { ac: { on: true } },
+      intent: { ac: { on: true, mode: 'auto', target: 25 } },
+    });
+    // A parked setpoint that then changes was somebody at the panel: that counts.
+    await m.master.frame(LIN_ID.AC_STATUS, [0x9a, 0x0b, 0x9a, 0x0b, 0x71, 0x00, 0x00, 0xff]);
+    await waitFor(() => (nextTarget() === 24 ? true : undefined));
+  }, 15_000);
+
+  it('takes the setpoint an appliance is running at as the next one, from the first report', async () => {
+    // Cooling at 22 when Node-RED starts: that 22 is a live choice, and the
+    // next switch-on should go back to it, not to the editor's default.
+    const m = await activeMaster({ heating_mode: 0, target_temp_room: 0 });
+    await m.master.frame(LIN_ID.AC_STATUS, [0x9a, 0x0b, 0x86, 0x0b, 0x71, 0x05, 0x00, 0xff]);
+    await waitFor(() =>
+      (m.control() as unknown as { ac: { nextTarget: number } }).ac.nextTarget === 22
+        ? true
+        : undefined,
+    );
+  }, 15_000);
+
+  it('sets the clock on request, and reports the verdict with the time it sent', async () => {
+    const m = await activeMaster({ heating_mode: 0, target_temp_room: 0 });
+    // The panel has pushed its settings but not its clock: refused by the
+    // worker, and the refusal is a verdict like any other.
+    m.n1.receive({ payload: { clock: '09:07' }, tag: 'early' });
+    await waitFor(() => (m.byTag('early').length > 0 ? true : undefined));
+    expect(m.lastByTag('early')).toMatchObject({
+      phase: 'failed',
+      terminal: true,
+      ok: false,
+      clock: { hours: 9, minutes: 7, seconds: 0 },
+      detail: expect.stringContaining('clock'),
+    });
+
+    await m.master.download(COMMAND_TIME.cid, 0, timePayload(14, 5, 30));
+    m.n1.receive({ payload: { clock: '09:07:05' }, tag: 'clock' });
+    await waitFor(() => (m.byTag('clock').length > 0 ? true : undefined));
+    expect(m.byTag('clock')).toEqual(['planned']);
+    // Not a setpoint: nothing is pending in the control view.
+    expect(m.control().pending).toBeNull();
+    expect(toHexBytes((await m.master.poll18())!)).toBe('ff ff ff ff ff ff ff ff 27');
+    const frames = await m.master.requestUpload();
+    expect(frames).toHaveLength(7);
+    // Frame 0x22 carries the buffer's length, cid and counter: 10 bytes under 0x14, counter 1.
+    expect(toHexBytes(frames[2]!)).toContain(' 0a 14 01 ');
+    // Frame 0x23 carries the first six payload bytes: the time sent, then the push's own bytes.
+    expect(toHexBytes(frames[3]!)).toMatch(/^03 23 09 07 05 00 00 00 /);
+    await m.master.acknowledge(1);
+    await waitFor(() => (m.byTag('clock').at(-1) === 'acked' ? true : undefined));
+    // The panel's next clock push, reading what was sent plus the moment since, confirms it.
+    await m.master.download(COMMAND_TIME.cid, 0, timePayload(9, 7, 6));
+    await waitFor(() => (m.byTag('clock').at(-1) === 'confirmed' ? true : undefined));
+    expect(m.lastByTag('clock')).toMatchObject({
+      requested: { clock: '09:07:05' },
+      clock: { hours: 9, minutes: 7, seconds: 5 },
+      counters: [1],
+      terminal: true,
+      ok: true,
+    });
+    expect(m.lastByTag('clock')).not.toHaveProperty('intent');
+  }, 15_000);
+
+  it('re-judges what a merged command carried when it is merged on in turn', async () => {
+    // Three moves before the worker has answered any - which only an
+    // asynchronous worker shows, so this one answers a few ms late. High,
+    // then 22 (which carries the high), then eco (which carries the 22 but
+    // drops the high). When the worker ends the first two, the first must
+    // not ride into eco on the second's back and be told "confirmed".
+    class LateWorkerClient extends LocalWorkerClient {
+      override send(message: Parameters<LocalWorkerClient['send']>[0]): void {
+        setTimeout(() => super.send(message), 5);
+      }
+    }
+    setWorkerClientFactory(() => new LateWorkerClient());
+    try {
+      const m = await activeMaster({ heating_mode: 0, target_temp_room: 0 });
+      m.n1.receive({ payload: { heating: { mode: 'high' } }, tag: 'first' });
+      m.n1.receive({ payload: { heating: { target: 22 } }, tag: 'second' });
+      m.n1.receive({ payload: { heating: { mode: 'eco' } }, tag: 'third' });
+      await waitFor(() => (m.byTag('first').includes('cancelled') ? true : undefined));
+      expect(m.byTag('first')).toEqual(['planned', 'merged', 'cancelled']);
+      expect(m.lastByTag('first')).toMatchObject({ terminal: true, ok: false });
+      expect(m.byTag('second')).toEqual(['planned', 'merged']);
+      await m.pendingIs({ heating: { on: true, mode: 'eco', target: 22 } });
+      await m.uploadAndConfirm({ target_temp_room: tempToCode(22), heating_mode: 1 });
+      await waitFor(() => (m.byTag('third').at(-1) === 'confirmed' ? true : undefined));
+      await waitFor(() => (m.byTag('second').at(-1) === 'confirmed' ? true : undefined));
+      expect(m.byTag('first')).toEqual(['planned', 'merged', 'cancelled']);
+    } finally {
+      setWorkerClientFactory(() => new LocalWorkerClient());
+    }
+  }, 15_000);
+
+  it('a request whose content a newer one drops is cancelled, not merged', async () => {
+    const m = await activeMaster({ heating_mode: 0, target_temp_room: 0 });
+    m.n1.receive({ payload: { heating: { mode: 'high' } }, tag: 'first' });
+    m.n1.receive({ payload: { heating: { on: false } }, tag: 'second' });
+    await waitFor(() => (m.byTag('first').includes('cancelled') ? true : undefined));
+    expect(m.byTag('first')).toEqual(['planned', 'cancelled']);
+    expect(m.lastByTag('first')).toMatchObject({ terminal: true, ok: false });
+    await m.pendingIs({ heating: { on: false } });
+  }, 15_000);
+
+  it('a setpoint remembered while the heating is being switched on goes with that command', async () => {
+    // The GX slider, moved a moment after the switch: its node still sees
+    // the heating off, so it sends a setpoint to remember rather than a
+    // command. The node knows better - the heating is being switched on -
+    // and the setpoint becomes that command's.
+    const m = await activeMaster({ heating_mode: 0, target_temp_room: 0 });
+    m.n1.receive({ payload: { heating: { on: true } }, tag: 'switch' });
+    m.n1.receive({ payload: { remember: { heating: { target: 23 } } }, tag: 'slider' });
+    await waitFor(() => (m.byTag('switch').includes('merged') ? true : undefined));
+    expect(m.byTag('slider')).toEqual(['planned']);
+    await m.pendingIs({ heating: { on: true, mode: 'eco', target: 23 } });
+    await m.uploadAndConfirm({ target_temp_room: tempToCode(23), heating_mode: 1 });
+    await waitFor(() => (m.byTag('switch').at(-1) === 'confirmed' ? true : undefined));
   }, 15_000);
 
   it('remembers the last known state across a redeploy when asked to', async () => {

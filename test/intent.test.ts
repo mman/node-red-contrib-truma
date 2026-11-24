@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { parseIntent, toCommandInput, type Intent } from '../src/truma/intent.js';
+import {
+  covers,
+  parseClock,
+  parseIntent,
+  sectionAsk,
+  toCommandInput,
+  type Intent,
+} from '../src/truma/intent.js';
 
 const ok = (payload: unknown): Intent => {
   const r = parseIntent(payload);
@@ -151,5 +158,93 @@ describe('toCommandInput', () => {
     expect(toCommandInput({ energy: { power: 900 } }, running)).toEqual({
       energy: { power: 900 },
     });
+  });
+});
+
+describe('sectionAsk', () => {
+  it('reads on, off, or nothing out of a heating or AC section', () => {
+    expect(sectionAsk({ on: true })).toBe('on');
+    expect(sectionAsk({ mode: 'high' })).toBe('on');
+    expect(sectionAsk({ target: 22 })).toBe('on');
+    expect(sectionAsk({ on: false })).toBe('off');
+    expect(sectionAsk({ mode: 'off' })).toBe('off');
+    expect(sectionAsk({ target: null })).toBe('off');
+    expect(sectionAsk({ target: 0 })).toBe('off');
+    // On at no particular temperature is still on.
+    expect(sectionAsk({ on: true, target: null })).toBe('on');
+    expect(sectionAsk({ fan: 'high' })).toBeUndefined();
+    expect(sectionAsk(undefined)).toBeUndefined();
+  });
+});
+
+describe('covers', () => {
+  it('is semantic about on and off', () => {
+    expect(
+      covers({ heating: { on: true, mode: 'high', target: 22 } }, { heating: { on: true } }),
+    ).toBe(true);
+    expect(
+      covers({ heating: { on: true, mode: 'eco', target: 22 } }, { heating: { target: 22 } }),
+    ).toBe(true);
+    expect(covers({ heating: { on: false } }, { heating: { mode: 'off' } })).toBe(true);
+    expect(covers({ heating: { on: false } }, { heating: { on: true } })).toBe(false);
+    expect(covers({ heating: { on: true, mode: 'eco' } }, { heating: { on: false } })).toBe(false);
+  });
+
+  it('needs every value the older request named', () => {
+    const pending: Intent = { heating: { on: true, mode: 'high', target: 22 } };
+    expect(covers(pending, { heating: { mode: 'high' } })).toBe(true);
+    expect(covers(pending, { heating: { mode: 'eco' } })).toBe(false);
+    expect(covers(pending, { heating: { target: 20 } })).toBe(false);
+    expect(covers({ ac: { on: true, mode: 'cool', fan: 'high' } }, { ac: { fan: 'high' } })).toBe(
+      true,
+    );
+    expect(covers({ ac: { on: true, mode: 'cool', fan: 'low' } }, { ac: { fan: 'high' } })).toBe(
+      false,
+    );
+    expect(covers({ heating: { on: true } }, { ac: { fan: 'high' } })).toBe(false);
+  });
+
+  it('compares water and energy by their fields', () => {
+    expect(covers({ water: { mode: 'hot' } }, { water: { mode: 'hot' } })).toBe(true);
+    expect(covers({ water: { mode: 'eco' } }, { water: { mode: 'hot' } })).toBe(false);
+    expect(covers({ heating: { on: true } }, { water: { mode: 'hot' } })).toBe(false);
+    expect(covers({ energy: { source: 'mix', power: 1800 } }, { energy: { power: 1800 } })).toBe(
+      true,
+    );
+    expect(covers({ energy: { source: 'gas' } }, { energy: { source: 'mix' } })).toBe(false);
+  });
+});
+
+describe('parseClock', () => {
+  it('takes "now", or a time of day with or without seconds', () => {
+    expect(parseClock('now')).toEqual({ ok: true, clock: 'now' });
+    expect(parseClock('14:05')).toEqual({
+      ok: true,
+      clock: { hours: 14, minutes: 5, seconds: 0 },
+    });
+    expect(parseClock('9:07:05')).toEqual({
+      ok: true,
+      clock: { hours: 9, minutes: 7, seconds: 5 },
+    });
+    expect(parseClock('00:00:00')).toEqual({
+      ok: true,
+      clock: { hours: 0, minutes: 0, seconds: 0 },
+    });
+  });
+
+  it('refuses anything that is not a time of day, with a reason', () => {
+    const bad = (v: unknown) => {
+      const r = parseClock(v);
+      if (r.ok) throw new Error(`expected a refusal, got ${JSON.stringify(r.clock)}`);
+      return r.error;
+    };
+    expect(bad('24:00')).toContain('not a time of day');
+    expect(bad('12:60')).toContain('not a time of day');
+    expect(bad('12:30:60')).toContain('not a time of day');
+    expect(bad('noon')).toContain('"now"');
+    expect(bad('14:5')).toContain('"now"');
+    expect(bad(1405)).toContain('"now"');
+    expect(bad({ hours: 14 })).toContain('"now"');
+    expect(bad(true)).toContain('"now"');
   });
 });

@@ -4,6 +4,34 @@ The working plan for the control phase, with its status. The design sections bel
 plan as approved on 2026-10-19; the status section is kept current so that work can resume
 from this file alone.
 
+## Status as of 2026-11-24
+
+**Desired state, the clock, and a review.** The one-desired-state merge (`truma/desired.ts`),
+live on the test board since 2026-11-13, is joined by a clock write (`{"clock":"now"}`, cid
+`0x14`, the way inetbox.py does it) and an adversarial review of the whole diff. Of its ten
+findings nine are fixed: the AC switch-on with no setpoint that wrote 0 °C (an AC default, 25 °C,
+at every layer); the held command and the uploading phase that had no deadline (every
+non-terminal phase now ages in the slave, and the node's sweep tells the worker to cancel); the
+boost rule applied and _said_ wherever boost would reach the bus, and a demoted boost remembered
+as the high that was sent, so a later request covers it; a carrier's `intent`/`effective` on the
+verdicts repeated for what it carried; carried origins re-judged when their carrier is merged on;
+`failed` with a seated successor treated as `merged`; a `remember` no longer escalated into a
+command while the worker is down.
+
+**Deferred, for the next release:** `startCommand` commits the merge bookkeeping (`absorbedInto`,
+moving the base's `absorbed` list, cancelling what the merge drops) _before_ the worker has
+accepted the command. A worker refusal - exclusivity, a stale seed, no AC frame - therefore ends
+the absorbed origins `failed` while the base they actually ride on goes on to confirm. The fix is
+to commit on the worker's `planned` and roll back on an immediate `failed`, which restructures
+`startCommand`; the trigger needs a refusal with a command already pending, and the consequence
+is a wrong verdict, not a wrong write.
+
+**The clock write, seen on the panel 2026-11-24:** sent `12:44:35` to a panel reading 13:45; it
+pushed the clock back 4 s later reading `12:44:35` with `clock_source` flipped to `inetbox` by
+itself, and `12:45:00` on its next minute. Confirmed by the node in 3.2 s. The panel ends up
+3-4 s behind the host - the time is read at the input and applied when the CP Plus processes
+the upload; computing it at upload time in the slave would close that, if it ever matters.
+
 ## Status as of 2026-11-03
 
 **A second capture campaign, and one new blocker.** The real iNet box was put back on the bus on

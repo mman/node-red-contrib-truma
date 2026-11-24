@@ -9,12 +9,12 @@
  * which can happen when a package is updated under a running Node-RED.
  */
 
-import type { TrumaCommandInput } from './truma/command.js';
+import type { ClockTime, TrumaCommandInput } from './truma/command.js';
 import type { CommandPhase } from './truma/slave.js';
 import type { TrumaEvent } from './truma/decoder.js';
 import type { TrumaState } from './truma/state.js';
 
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 
 /**
  * What the worker is allowed to do on the bus.
@@ -51,6 +51,7 @@ export interface WorkerOpenOptions {
   answerIds?: number[];
   silenceWarnMs?: number;
   defaultTargetTempRoom?: number;
+  defaultTargetTempAc?: number;
   /** Give up on a command the CP Plus has not asked for after this long. */
   commandTimeoutMs?: number;
   /** Refuse to write on top of a settings push older than this. */
@@ -65,6 +66,8 @@ export type ToWorker =
   | { type: 'close' }
   | { type: 'set-mode'; mode: WorkerMode }
   | { type: 'command'; id: string; input: TrumaCommandInput }
+  /** Set the CP Plus clock; reported back as command updates under the id. */
+  | { type: 'clock'; id: string; time: ClockTime }
   | { type: 'cancel'; id: string }
   | { type: 'get-state' }
   | { type: 'enable-tx' };

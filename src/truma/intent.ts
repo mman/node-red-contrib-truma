@@ -22,6 +22,7 @@
 import type {
   AcFanLabel,
   AcModeLabel,
+  ClockTime,
   EnergySourceLabel,
   HeatingModeLabel,
   TrumaCommandInput,
@@ -70,6 +71,33 @@ export function parseRemember(
   if (error) return { ok: false, error };
   if (!out.heating && !out.ac) return { ok: false, error: 'remember names neither heating nor ac' };
   return { ok: true, remember: out };
+}
+
+/**
+ * A clock write: `{ "clock": "now" }` for the host's time at that moment, or
+ * `{ "clock": "HH:MM" }` / `"HH:MM:SS"` for a given one. Not a setpoint: it
+ * is not merged with anything, and goes to the bus on its own.
+ */
+export type ClockRequest = 'now' | ClockTime;
+
+export function parseClock(
+  value: unknown,
+): { ok: true; clock: ClockRequest } | { ok: false; error: string } {
+  if (value === 'now') return { ok: true, clock: 'now' };
+  const bad = {
+    ok: false as const,
+    error: 'clock must be "now" or a time such as "14:05" or "14:05:30"',
+  };
+  if (typeof value !== 'string') return bad;
+  const m = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(value);
+  if (!m) return bad;
+  const hours = Number(m[1]);
+  const minutes = Number(m[2]);
+  const seconds = m[3] === undefined ? 0 : Number(m[3]);
+  if (hours > 23 || minutes > 59 || seconds > 59) {
+    return { ok: false, error: `clock ${JSON.stringify(value)} is not a time of day` };
+  }
+  return { ok: true, clock: { hours, minutes, seconds } };
 }
 
 export const HEATING_MODES: readonly HeatingModeLabel[] = ['off', 'eco', 'high', 'boost'];
@@ -247,4 +275,58 @@ export function toCommandInput(intent: Intent, current: CurrentModes): TrumaComm
     out.energy = energy;
   }
   return out;
+}
+
+/** What a heating or air-conditioning section asks of its appliance. */
+export type Ask = 'on' | 'off' | undefined;
+
+type ApplianceSection = NonNullable<Intent['heating'] | Intent['ac']>;
+
+/**
+ * On, off, or neither: `on: true`, a mode other than off and a room target
+ * all mean on; `on: false`, the mode off and a null or zero target all mean
+ * off; a fan on its own asks nothing of the on/off.
+ */
+export function sectionAsk(s: ApplianceSection | undefined): Ask {
+  if (!s) return undefined;
+  if (s.on === false || s.mode === 'off') return 'off';
+  if (s.on === true || s.mode !== undefined) return 'on';
+  if (s.target === null || s.target === 0) return 'off';
+  if (typeof s.target === 'number') return 'on';
+  return undefined;
+}
+
+/**
+ * Whether what `local` asked for is carried by `pending`: a newer request
+ * that keeps an older one's content, or the node's pending command seen from
+ * the adapter that sent part of it. Semantic, not field equality - "on" is
+ * covered by any switched-on section, whatever mode it resolved to - and
+ * everything the older request named has to be there with the same value.
+ */
+export function covers(pending: Intent, local: Intent): boolean {
+  for (const key of ['heating', 'ac'] as const) {
+    const l = local[key] as ApplianceSection | undefined;
+    if (!l) continue;
+    const p = pending[key] as ApplianceSection | undefined;
+    const ask = sectionAsk(l);
+    if (ask === 'off') {
+      if (sectionAsk(p) !== 'off') return false;
+      continue;
+    }
+    if (!p) return false;
+    if (ask === 'on' && sectionAsk(p) !== 'on') return false;
+    for (const field of ['mode', 'target', 'fan'] as const) {
+      const v = (l as Record<string, unknown>)[field];
+      if (v === undefined || v === null) continue;
+      if ((p as Record<string, unknown>)[field] !== v) return false;
+    }
+  }
+  if (local.water?.mode !== undefined && pending.water?.mode !== local.water.mode) return false;
+  if (local.energy) {
+    for (const field of ['source', 'power'] as const) {
+      const v = local.energy[field];
+      if (v !== undefined && pending.energy?.[field] !== v) return false;
+    }
+  }
+  return true;
 }

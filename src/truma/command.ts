@@ -39,6 +39,7 @@ import {
   COMMAND_AC,
   COMMAND_ENERGY,
   COMMAND_STATUS,
+  COMMAND_TIME,
   decodeFieldsToObject,
   encodeFields,
   type CommandSpec,
@@ -79,6 +80,16 @@ export interface WriteSeed {
   /** The air conditioner as frame 0x17 last reported it. */
   ac?: { mode: number; fanSpeed: number; targetTemp: number | null };
   acTMs?: number;
+  /** Payload of the last clock buffer (cid 0x15) the CP Plus pushed. */
+  time?: Uint8Array;
+  timeTMs?: number;
+}
+
+/** A time of day to write to the CP Plus clock. */
+export interface ClockTime {
+  hours: number;
+  minutes: number;
+  seconds: number;
 }
 
 /** The complete set of writable values, as protocol codes. */
@@ -103,6 +114,8 @@ export interface ValidatedCommand {
 export interface ValidateOptions {
   /** Room setpoint to fall back on when a heating mode is asked for without one. */
   defaultTargetTempRoom?: number;
+  /** AC setpoint to fall back on when a mode that carries one is asked for without one. */
+  defaultTargetTempAc?: number;
   /** Oldest status buffer that may seed a write, in ms. */
   seedMaxAgeMs?: number;
   /** Oldest AC frame that may seed an AC write, in ms. */
@@ -112,6 +125,8 @@ export interface ValidateOptions {
 }
 
 export const DEFAULT_TARGET_TEMP_ROOM = 18;
+/** The AC setpoint a cool, hot or auto switch-on gets when nothing names one. */
+export const DEFAULT_TARGET_TEMP_AC = 25;
 /** The CP Plus pushes its settings every 57-72 s at rest; three misses is stale. */
 export const SEED_MAX_AGE_MS = 180_000;
 /** Frame 0x17 is broadcast every few hundred milliseconds. */
@@ -359,9 +374,7 @@ export function validateCommand(
       if (!electric) {
         return {
           ok: false,
-          errors: [
-            'energy.power needs energy.source electricity or mix; the heater is on gas',
-          ],
+          errors: ['energy.power needs energy.source electricity or mix; the heater is on gas'],
         };
       }
       values.el_power_level = input.energy.power;
@@ -393,8 +406,13 @@ export function validateCommand(
       // Leaving auto for a mode that needs a speed, without naming one.
       values.ac_fan_speed = input.ac.mode === 'off' ? AC_FAN_OFF : AC_FAN_CODES.low;
     }
-    const acTarget =
+    // A mode that carries a setpoint must carry one: the request's, else the
+    // one running (the seed's; zero while the unit is off), else the default.
+    // Without this a switch-on from a unit that was off would write 0 °C.
+    let acTarget =
       input.ac.targetTemp === undefined ? tempFromCode(values.ac_target_temp) : input.ac.targetTemp;
+    if (acCarriesSetpoint(values.ac_mode) && (acTarget === null || acTarget === 0))
+      acTarget = options.defaultTargetTempAc ?? DEFAULT_TARGET_TEMP_AC;
     values.ac_target_temp = acCarriesSetpoint(values.ac_mode)
       ? tempToCode(acTarget === null ? null : Math.round(acTarget))
       : 0;
@@ -446,4 +464,54 @@ export function planUploads(
 /** The 38-byte status buffer for one planned upload, once a counter is known. */
 export function uploadBuffer(upload: UploadBuffer, commandCounter: number): Uint8Array {
   return encodeStatusBuffer({ cid: upload.cid, commandCounter, payload: upload.payload });
+}
+
+/**
+ * How far the panel's clock may read from what a write would have left it
+ * at, for the write to count as landed: the time sent plus the time since the
+ * upload, give or take the panel's own delay in applying the buffer. Wide
+ * enough for that, narrow enough that a panel which ignored the write is
+ * caught unless it was already right to within this.
+ */
+export const CLOCK_CONFIRM_TOLERANCE_MS = 10_000;
+
+const SECONDS_PER_DAY = 86_400;
+
+/**
+ * The clock write: the last clock buffer the CP Plus pushed with the time of
+ * day replaced and everything else - the constant bytes, the display mode, the
+ * clock source - echoed as it came. inetbox.py sends the same, and the panel
+ * takes it; the real box has never been seen writing cid 0x14 at all.
+ */
+export function clockUpload(seedTime: Uint8Array, time: ClockTime): UploadBuffer {
+  const payload = new Uint8Array(COMMAND_TIME.writeLen);
+  payload.set(seedTime.subarray(0, COMMAND_TIME.writeLen));
+  payload[0] = time.hours;
+  payload[1] = time.minutes;
+  payload[2] = time.seconds;
+  return { cid: COMMAND_TIME.cidWrite, payload };
+}
+
+/**
+ * Whether a clock push, `elapsedMs` after the write went out, reads what the
+ * write would have left the panel at. Only a push after the upload can say so:
+ * one from before it tells nothing about whether the panel took the write.
+ */
+export function clockMatches(sent: ClockTime, pushed: Uint8Array, elapsedMs: number): boolean {
+  if (pushed.length < 3) return false;
+  const sentS = sent.hours * 3600 + sent.minutes * 60 + sent.seconds;
+  const pushedS = pushed[0]! * 3600 + pushed[1]! * 60 + pushed[2]!;
+  const expectedS = sentS + elapsedMs / 1000;
+  // The signed distance around the day, so a push just past midnight is
+  // judged against a write just before it.
+  let delta = (pushedS - expectedS) % SECONDS_PER_DAY;
+  if (delta > SECONDS_PER_DAY / 2) delta -= SECONDS_PER_DAY;
+  if (delta < -SECONDS_PER_DAY / 2) delta += SECONDS_PER_DAY;
+  return Math.abs(delta) * 1000 <= CLOCK_CONFIRM_TOLERANCE_MS;
+}
+
+/** "HH:MM:SS", for notices. */
+export function describeClock(time: ClockTime): string {
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  return `${pad2(time.hours)}:${pad2(time.minutes)}:${pad2(time.seconds)}`;
 }

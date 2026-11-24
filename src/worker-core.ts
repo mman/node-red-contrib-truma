@@ -153,8 +153,11 @@ export class WorkerCore {
       case 'command':
         this.command(message.id, message.input);
         return;
+      case 'clock':
+        this.clock(message.id, message.time);
+        return;
       case 'cancel':
-        this.emit(this.slave.cancel(this.elapsed()));
+        this.emit(this.slave.cancel(message.id, this.elapsed()));
         return;
       case 'get-state':
         this.postState(true);
@@ -175,6 +178,7 @@ export class WorkerCore {
     this.slave.configure({
       sequence: options.sequence,
       defaultTargetTempRoom: options.defaultTargetTempRoom,
+      defaultTargetTempAc: options.defaultTargetTempAc,
       commandTimeoutMs: options.commandTimeoutMs,
       seedMaxAgeMs: options.seedMaxAgeMs,
       exclusivity: options.exclusivity,
@@ -395,6 +399,15 @@ export class WorkerCore {
   }
 
   private command(id: string, input: Parameters<TrumaSlave['queueCommand']>[1]): void {
+    this.write(id, () => this.slave.queueCommand(id, input, this.elapsed()));
+  }
+
+  private clock(id: string, time: Parameters<TrumaSlave['queueClock']>[1]): void {
+    this.write(id, () => this.slave.queueClock(id, time, this.elapsed()));
+  }
+
+  /** What every write needs before the slave is asked: active mode, and leave to transmit. */
+  private write(id: string, queue: () => ReturnType<TrumaSlave['queueCommand']>): void {
     if (this.mode !== 'active') {
       this.deps.post({
         type: 'command-update',
@@ -416,7 +429,7 @@ export class WorkerCore {
       });
       return;
     }
-    const result = this.slave.queueCommand(id, input, this.elapsed());
+    const result = queue();
     if (!result.ok) {
       this.deps.post({
         type: 'command-update',

@@ -68,7 +68,7 @@ export function readVictronSettings(def: TrumaVictronDef): TrumaVictronSettings 
     output: (def.output ?? '').trim() || 'output_1',
     temperaturePath: (def.temperaturePath ?? '').trim().replace(/^\//, '') || 'Temperature',
     defaultTarget: Math.min(30, Math.max(5, num(def.defaultTarget, 18))),
-    defaultAcTarget: Math.min(30, Math.max(16, num(def.defaultAcTarget, 22))),
+    defaultAcTarget: Math.min(30, Math.max(16, num(def.defaultAcTarget, 25))),
     revertAfterMs: Math.max(1000, num(def.revertAfterMs, REVERT_AFTER_MS)),
     tickMs: Math.max(10, num(def.tickMs, TICK_MS)),
   };
@@ -162,7 +162,7 @@ export function registerTrumaVictron(RED: NodeAPI): void {
 
     node.on('input', (msg, send, done) => {
       const tMs = Date.now();
-      const tagged = msg as NodeMessage & { [TAG]?: { node?: string } };
+      const tagged = msg as NodeMessage & { [TAG]?: { node?: string; seq?: number } };
       if (msg.topic === 'truma/state') {
         const control = (msg.payload as { control?: TrumaControl } | undefined)?.control;
         if (!control) {
@@ -179,6 +179,7 @@ export function registerTrumaVictron(RED: NodeAPI): void {
               ok: p.ok === true,
               detail: p.detail ?? '',
               mine: tagged[TAG]?.node === node.id,
+              seq: tagged[TAG]?.seq,
               tMs,
             },
             send,

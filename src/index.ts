@@ -32,23 +32,36 @@ import { CaptureWriter } from './capture/writer.js';
 import { renderTrumaEvent } from './render.js';
 import { readPersisted, writePersisted } from './persist.js';
 import {
+  AC_TEMP_MAX,
+  AC_TEMP_MIN,
+  DEFAULT_TARGET_TEMP_AC,
   DEFAULT_TARGET_TEMP_ROOM,
   SEED_MAX_AGE_MS,
+  type AcFanLabel,
   type AcModeLabel,
+  type ClockTime,
   type HeatingModeLabel,
   type TrumaCommandInput,
 } from './truma/command.js';
 import { deriveControl, type PendingCommand } from './truma/control.js';
+import { mergeIntent, type MergeContext } from './truma/desired.js';
 import {
+  AC_FANS,
   INTENT_EXAMPLE,
+  covers,
+  parseClock,
   parseIntent,
   parseRemember,
+  sectionAsk,
   toCommandInput,
+  type ClockRequest,
   type Intent,
   type RememberRequest,
 } from './truma/intent.js';
 import { COMMAND_TIMEOUT_MS, type CommandPhase } from './truma/slave.js';
+import { describeClock } from './truma/command.js';
 import { diffState, emptyState, summarise, type TrumaState } from './truma/state.js';
+import { describeInput, describeIntent, majorChanges, sourceOf } from './journal.js';
 import { GUARD_LISTEN_MS } from './worker-core.js';
 import { createWorkerClient, type WorkerClientLike } from './worker-client.js';
 import type { FromWorker, WorkerMode } from './worker-protocol.js';
@@ -69,6 +82,9 @@ export const LOOP_DELAY_WARN_MS = 3;
 /** How often the last-known state is written to disk, when something changed. */
 export const PERSIST_INTERVAL_MS = 30_000;
 
+/** A state change this soon after a command's verdict is logged as that command's. */
+const RECENT_VERDICT_MS = 5_000;
+
 export interface TrumaNodeDef extends NodeDef {
   port?: string;
   baud?: string | number;
@@ -76,6 +92,7 @@ export interface TrumaNodeDef extends NodeDef {
   confirmActive?: boolean | string;
   persist?: boolean | string;
   defaultTargetTempRoom?: string | number;
+  defaultTargetTempAc?: string | number;
   commandTimeoutS?: string | number;
   emitFrames?: boolean;
   emitOnChange?: boolean;
@@ -108,6 +125,7 @@ export interface TrumaSettings {
   confirmActive: boolean;
   persist: boolean;
   defaultTargetTempRoom: number;
+  defaultTargetTempAc: number;
   commandTimeoutMs: number;
   emitFrames: boolean;
   emitOnChange: boolean;
@@ -163,6 +181,10 @@ export function readSettings(def: TrumaNodeDef): TrumaSettings {
       30,
       Math.max(5, num(def.defaultTargetTempRoom, DEFAULT_TARGET_TEMP_ROOM)),
     ),
+    defaultTargetTempAc: Math.min(
+      AC_TEMP_MAX,
+      Math.max(AC_TEMP_MIN, num(def.defaultTargetTempAc, DEFAULT_TARGET_TEMP_AC)),
+    ),
     commandTimeoutMs: Math.max(1000, num(def.commandTimeoutS, COMMAND_TIMEOUT_MS / 1000) * 1000),
     emitFrames: bool(def.emitFrames, false),
     emitOnChange: bool(def.emitOnChange, true),
@@ -189,6 +211,7 @@ export type InputRequest =
   | { kind: 'enable-tx' }
   | { kind: 'command'; intent: Intent }
   | { kind: 'remember'; remember: RememberRequest }
+  | { kind: 'clock'; clock: ClockRequest }
   | { kind: 'invalid'; error: string };
 
 export function parseInput(payload: unknown): InputRequest {
@@ -219,6 +242,16 @@ export function parseInput(payload: unknown): InputRequest {
     const r = parseRemember(obj.remember);
     return r.ok ? { kind: 'remember', remember: r.remember } : { kind: 'invalid', error: r.error };
   }
+  if (obj.clock !== undefined) {
+    // On its own: a clock sync is not merged with a setpoint, so it cannot
+    // share a message with one.
+    const others = Object.keys(obj).filter((k) => k !== 'clock');
+    if (others.length > 0) {
+      return { kind: 'invalid', error: `clock cannot be combined with ${others.join(', ')}` };
+    }
+    const c = parseClock(obj.clock);
+    return c.ok ? { kind: 'clock', clock: c.clock } : { kind: 'invalid', error: c.error };
+  }
   const parsed = parseIntent(obj);
   return parsed.ok
     ? { kind: 'command', intent: parsed.intent }
@@ -227,13 +260,25 @@ export function parseInput(payload: unknown): InputRequest {
 
 /** A command a flow asked for, from the moment it was sent until its verdict. */
 interface CommandOrigin {
+  id: string;
   msg: NodeMessage;
+  /** What this message itself asked for, in its own words, for the log. */
+  requested: Intent;
+  /** The same as sent - a boost the rule turned into high reads high - for judging what a later command covers. */
+  asked: Intent;
+  /** The whole of what is asked of the appliances: the request merged into what was pending. */
   intent: Intent;
   input: TrumaCommandInput;
+  /** Earlier commands this one carries forward. */
+  absorbs: string[];
+  /** What the node changed on the way, in words: a boost sent as high. */
+  notes: string[];
   /** What the worker will actually write, once it has said so. */
   effective?: TrumaCommandInput;
   phase: CommandPhase;
   askedAt: number;
+  /** The log has had its line about what this command asks; a retry's `planned` does not repeat it. */
+  announced?: boolean;
 }
 
 /** The phases after which a command is over, one way or the other. */
@@ -278,6 +323,8 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
     let guardText: string | undefined;
     let busQuiet = false;
     let uploadingText: string | undefined;
+    /** The last command or clock write to end, so a state change on its heels is attributed to it in the log. */
+    let lastVerdict: { id: string; phase: CommandPhase; at: number } | undefined;
     let commandSeq = 0;
     /**
      * Each command still in flight, by id: the message that asked for it, so
@@ -287,21 +334,67 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
      */
     const commandOrigins = new Map<string, CommandOrigin>();
     /**
-     * The next setpoints, published as the control view's `nextTarget`: the
-     * last one a UI chose while the appliance was off, or the last one the
-     * heater reported - whichever came later. The Aventa reports a target
-     * while off, so only a *change* in what is reported counts, else a
-     * repeat of the same frame would keep overwriting what a UI chose.
+     * A newer command carries an older one's content forward (see
+     * truma/desired.ts). The older one is then not over: it ends `merged`,
+     * and gets the newer one's verdict when that comes. `absorbedInto` is
+     * set when the newer command is sent and acted on when the worker ends
+     * the older one; `absorbed` holds, per live command, the origins already
+     * folded into it, to repeat its verdict under their ids.
      */
-    const remembered: { heating: number | null; ac: number | null } = { heating: null, ac: null };
+    const absorbedInto = new Map<string, string>();
+    const absorbed = new Map<string, CommandOrigin[]>();
+    /**
+     * Clock writes in flight, by id. Kept apart from the commands: a clock
+     * sync is not a setpoint, so it is neither pending in the control view
+     * nor merged into or absorbed by anything. The verdict goes out on
+     * output 3 like a command's, with `clock` in place of `intent`.
+     */
+    const clockOrigins = new Map<string, { msg: NodeMessage; time: ClockTime; askedAt: number }>();
+    /**
+     * The next values, published in the control view as `nextTarget` and
+     * `nextFan`: the setpoint a UI chose while the appliance was off, or the
+     * last one the heater reported - whichever came later - and the fan the
+     * air conditioner last ran at. The Aventa reports a target while off, so
+     * only a *change* in what is reported counts, else a repeat of the same
+     * frame would keep overwriting what a UI chose. Both start at the
+     * editor's defaults, so switching on always has a temperature - an AC
+     * switch-on with none would write 0 °C.
+     */
+    const remembered: { heating: number | null; ac: number | null; acFan: AcFanLabel | null } = {
+      heating: settings.defaultTargetTempRoom,
+      ac: settings.defaultTargetTempAc,
+      acFan: null,
+    };
+    /**
+     * What the appliances last reported as their setpoints, kept to tell a
+     * change from a repeat. A setpoint an appliance reports while it is off is
+     * its own memory, not a choice anyone made here - the Aventa parks its
+     * last one in frame 0x17 for good - so the first sighting of one leaves
+     * the editor's default standing. What replaces the default: a change in
+     * what is reported after that (somebody at the panel), or a setpoint the
+     * appliance is actually running at.
+     */
     const reported: { heating: number | null; ac: number | null } = { heating: null, ac: null };
     const noteReported = () => {
+      const heatingRunning =
+        state.settings.heatingMode !== null && state.settings.heatingMode.label !== 'off';
       const room = state.meta.settingsKnown ? state.settings.targetTempRoom : null;
-      if (room !== null && room > 0 && room !== reported.heating) remembered.heating = room;
+      if (
+        room !== null &&
+        room > 0 &&
+        room !== reported.heating &&
+        (reported.heating !== null || heatingRunning)
+      )
+        remembered.heating = room;
       reported.heating = room;
+      const acRunning = state.ac.mode !== null && state.ac.mode.label !== 'off';
       const ac = state.ac.targetTemp;
-      if (ac !== null && ac > 0 && ac !== reported.ac) remembered.ac = ac;
+      if (ac !== null && ac > 0 && ac !== reported.ac && (reported.ac !== null || acRunning))
+        remembered.ac = ac;
       reported.ac = ac;
+      const fan = state.ac.fanSpeed?.label;
+      if (acRunning && fan !== undefined && (AC_FANS as readonly string[]).includes(fan))
+        remembered.acFan = fan as AcFanLabel;
     };
 
     // Persistence: what we knew last time, and when.
@@ -334,39 +427,114 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
     };
 
     /**
+     * A message on output 3 about one command, on the message that asked for
+     * it, so that whoever asked - a flow, an adapter - recognises it as theirs.
+     */
+    const sendVerdict = (origin: CommandOrigin, fields: Record<string, unknown>) => {
+      node.send([
+        null,
+        null,
+        {
+          ...origin.msg,
+          topic: 'truma/command',
+          payload: {
+            id: origin.id,
+            requested: origin.msg.payload,
+            intent: origin.intent,
+            effective: origin.effective,
+            ...(origin.absorbs.length > 0 ? { absorbed: origin.absorbs } : {}),
+            ...fields,
+            // The worker's `applied` says what the policy added; the node's
+            // notes go in front of it, so one field tells the whole story.
+            ...(origin.notes.length > 0
+              ? { applied: [...origin.notes, ...((fields.applied as string[] | undefined) ?? [])] }
+              : {}),
+          },
+        },
+      ]);
+    };
+
+    /**
+     * A command is over: so are the ones it carried, with the same verdict -
+     * and with the carrier's `intent` and `effective`, since those are what
+     * went to the bus; the absorbed command's own would describe a write
+     * that was never made.
+     */
+    const endAbsorbed = (id: string, fields: Record<string, unknown>, carrier?: CommandOrigin) => {
+      const list = absorbed.get(id) ?? [];
+      absorbed.delete(id);
+      for (const [older, into] of absorbedInto) if (into === id) absorbedInto.delete(older);
+      for (const origin of list) {
+        origin.phase = fields.phase as CommandPhase;
+        sendVerdict(origin, {
+          ...fields,
+          mergedInto: id,
+          ...(carrier ? { intent: carrier.intent, effective: carrier.effective } : {}),
+        });
+        node.log(`command ${origin.id} ${String(fields.phase)} with ${id}`);
+      }
+    };
+
+    /**
      * A safety net under the worker's bookkeeping: a command that has had no
      * terminal phase long after its timeout is declared over here, so that
      * the control view's pending command - which every adapter projects over
-     * the real state - cannot outlive the command it stands for.
+     * the real state - cannot outlive the command it stands for. The worker
+     * is told too, so that what was declared over here is withdrawn there
+     * if it has not gone out - a verdict given should not be followed by
+     * the write it ruled on.
      */
     const sweepStalePending = () => {
       const limit = settings.commandTimeoutMs + 120_000;
       for (const [id, origin] of commandOrigins) {
         if (Date.now() - origin.askedAt < limit) continue;
         commandOrigins.delete(id);
+        client?.send({ type: 'cancel', id });
         node.warn(
           `command ${id} had no verdict after ${Math.round(limit / 1000)}s; treating it as over`,
         );
-        node.send([
-          null,
-          null,
-          {
-            ...origin.msg,
-            topic: 'truma/command',
-            payload: {
-              id,
-              phase: 'unconfirmed',
-              detail: 'no verdict from the worker in time',
-              counters: [],
-              requested: origin.msg.payload,
-              intent: origin.intent,
-              effective: origin.effective,
-              terminal: true,
-              ok: false,
-            },
-          },
-        ]);
+        const fields = {
+          phase: 'unconfirmed',
+          detail: 'no verdict from the worker in time',
+          counters: [],
+          terminal: true,
+          ok: false,
+        };
+        sendVerdict(origin, fields);
+        endAbsorbed(id, fields, origin);
       }
+      for (const [id, origin] of clockOrigins) {
+        if (Date.now() - origin.askedAt < limit) continue;
+        clockOrigins.delete(id);
+        client?.send({ type: 'cancel', id });
+        node.warn(
+          `clock write ${id} had no verdict after ${Math.round(limit / 1000)}s; treating it as over`,
+        );
+        sendClockVerdict(id, origin, {
+          phase: 'unconfirmed',
+          detail: 'no verdict from the worker in time',
+          counters: [],
+          terminal: true,
+          ok: false,
+        });
+      }
+    };
+
+    /** Output 3 for a clock write, on the message that asked for it. */
+    const sendClockVerdict = (
+      id: string,
+      origin: { msg: NodeMessage; time: ClockTime },
+      fields: Record<string, unknown>,
+    ) => {
+      node.send([
+        null,
+        null,
+        {
+          ...origin.msg,
+          topic: 'truma/command',
+          payload: { id, requested: origin.msg.payload, clock: origin.time, ...fields },
+        },
+      ]);
     };
 
     /** The command in flight as the control view shows it, the newest if several. */
@@ -387,6 +555,16 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
     const currentModes = () => ({
       heating: (state.settings.heatingMode?.label as HeatingModeLabel | undefined) ?? null,
       ac: (state.ac.mode?.label as AcModeLabel | undefined) ?? null,
+    });
+
+    /** What a request is merged against: the bus's view, and the next values held here. */
+    const mergeContext = (): MergeContext => ({
+      bus: {
+        ...currentModes(),
+        heatingTarget: state.meta.settingsKnown ? state.settings.targetTempRoom : null,
+        roomTemp: state.settings.currentTempRoom ?? state.display.currentTempRoom,
+      },
+      remembered,
     });
 
     /** The state as consumers see it: the state plus what only the node knows. */
@@ -461,6 +639,16 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
       emitTimer = setTimeout(() => emitState(), settings.minIntervalMs - since);
     };
 
+    /**
+     * Now, whatever the interval: a change to what is asked for is rare and
+     * every adapter builds its next request from it, so the sooner they
+     * have it the less often one of them asks on a view a second old.
+     */
+    const emitNow = () => {
+      if (emitTimer) clearTimeout(emitTimer);
+      emitState();
+    };
+
     const persistNow = () => {
       if (!persistPath || !persistDirty) return;
       persistDirty = false;
@@ -495,7 +683,35 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
 
       const changed = diffState(before, state);
       if (!settings.emitOnChange || changed.length > 0) scheduleEmit();
+      // The paper trail: what the CP Plus now reports that it did not before,
+      // whether it chose it, somebody at the panel did, or a command of ours
+      // is landing - which the suffix tells apart from the panel's own doing.
+      const major = majorChanges(before, state);
+      if (major.length > 0) {
+        // A command's verdict is decided on the very push that carries the
+        // change, and reaches here first - so a change right after a verdict
+        // is named with it, not left to look like the panel's own doing.
+        const pending = pendingCommand();
+        const recent =
+          lastVerdict && Date.now() - lastVerdict.at < RECENT_VERDICT_MS ? lastVerdict : undefined;
+        const why = pending
+          ? ` (command ${pending.id} in flight)`
+          : clockOrigins.size > 0
+            ? ' (clock write in flight)'
+            : recent
+              ? ` (command ${recent.id} ${recent.phase})`
+              : '';
+        node.log(`CP Plus: ${major.join(', ')}${why}`);
+      }
       showStatus();
+    };
+
+    /** Seconds since a command was asked for, for its closing line. */
+    const since = (askedAt: number) => `${((Date.now() - askedAt) / 1000).toFixed(1)}s`;
+    /** The name of a node, for saying who asked. */
+    const nameOf = (id: string): string | undefined => {
+      const n = RED.nodes.getNode(id) as { name?: string } | null;
+      return n?.name || undefined;
     };
 
     const onMessage = (m: FromWorker) => {
@@ -570,39 +786,134 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
           break;
         }
         case 'command-update': {
-          const origin = commandOrigins.get(m.id);
-          const terminal = TERMINAL_PHASES.includes(m.phase);
-          if (origin) {
-            origin.phase = m.phase;
-            if (m.effective) origin.effective = m.effective;
+          const clockOrigin = clockOrigins.get(m.id);
+          if (clockOrigin) {
+            const terminal = TERMINAL_PHASES.includes(m.phase);
+            if (terminal) {
+              clockOrigins.delete(m.id);
+              lastVerdict = { id: m.id, phase: m.phase, at: Date.now() };
+            }
+            uploadingText =
+              m.phase === 'uploading' || m.phase === 'planned' || m.phase === 'awaiting-ack'
+                ? `clock ${m.phase}`
+                : undefined;
+            sendClockVerdict(m.id, clockOrigin, {
+              phase: m.phase,
+              detail: m.detail,
+              counters: m.counters ?? [],
+              terminal,
+              ok: terminal ? m.phase === 'confirmed' : null,
+            });
+            if (m.phase === 'failed' || m.phase === 'rejected-by-panel')
+              node.warn(`clock write ${m.id} ${m.phase}: ${m.detail}`);
+            else if (m.phase === 'planned')
+              node.log(
+                `clock write ${m.id} from ${sourceOf(clockOrigin.msg, nameOf)}: ${describeClock(clockOrigin.time)}`,
+              );
+            else if (terminal)
+              node.log(
+                `clock write ${m.id} ${m.phase} after ${since(clockOrigin.askedAt)}: ${m.detail}`,
+              );
+            showStatus();
+            break;
           }
-          if (terminal) commandOrigins.delete(m.id);
+          const origin = commandOrigins.get(m.id);
+          if (origin && m.effective) origin.effective = m.effective;
+          // Ended by the worker because a newer command took its place - and
+          // that command carries what this one asked for, so it is not over:
+          // it is merged, and will get the newer one's verdict. Whether the
+          // slave says cancelled (replaced before or between buffers) or
+          // failed (its retries ran out and the held one was seated) makes
+          // no difference to that: the newer command still carries it.
+          const into = absorbedInto.get(m.id);
+          const carrier = into !== undefined ? commandOrigins.get(into) : undefined;
+          if ((m.phase === 'cancelled' || m.phase === 'failed') && into !== undefined) {
+            absorbedInto.delete(m.id);
+            if (origin && carrier) {
+              commandOrigins.delete(m.id);
+              origin.phase = 'merged';
+              // Along with whatever it carried itself - each judged against
+              // the carrier, not waved through: this command may have been
+              // folded into the carrier for what it asked itself, while the
+              // carrier drops something an older one asked. That older one
+              // is over, and must not be told the carrier's verdict as its own.
+              const carried = absorbed.get(m.id) ?? [];
+              absorbed.delete(m.id);
+              const kept: CommandOrigin[] = [];
+              for (const older of carried) {
+                if (covers(carrier.intent, older.asked)) {
+                  kept.push(older);
+                } else {
+                  older.phase = 'cancelled';
+                  sendVerdict(older, {
+                    phase: 'cancelled',
+                    detail: 'replaced by a newer command that asks for something else',
+                    counters: [],
+                    terminal: true,
+                    ok: false,
+                  });
+                }
+              }
+              absorbed.set(into, [...(absorbed.get(into) ?? []), origin, ...kept]);
+              sendVerdict(origin, {
+                phase: 'merged',
+                detail: `merged into command ${into}`,
+                counters: m.counters ?? [],
+                mergedInto: into,
+                terminal: false,
+                ok: null,
+              });
+              node.log(`command ${m.id} merged into ${into}`);
+              showStatus();
+              break;
+            }
+          }
+          const terminal = TERMINAL_PHASES.includes(m.phase);
+          if (origin) origin.phase = m.phase;
+          if (terminal) {
+            commandOrigins.delete(m.id);
+            lastVerdict = { id: m.id, phase: m.phase, at: Date.now() };
+          }
           uploadingText =
             m.phase === 'uploading' || m.phase === 'planned' || m.phase === 'awaiting-ack'
               ? `command ${m.phase}`
               : undefined;
-          node.send([
-            null,
-            null,
-            {
-              ...(origin?.msg ?? {}),
-              topic: 'truma/command',
-              payload: {
-                id: m.id,
-                phase: m.phase,
-                detail: m.detail,
-                counters: m.counters ?? [],
-                requested: origin?.msg.payload,
-                intent: origin?.intent,
-                effective: origin?.effective ?? m.effective,
-                applied: m.applied,
-                terminal,
-                ok: terminal ? m.phase === 'confirmed' : null,
-              },
-            },
-          ]);
-          if (m.phase === 'failed' || m.phase === 'rejected-by-panel')
+          const fields = {
+            phase: m.phase,
+            detail: m.detail,
+            counters: m.counters ?? [],
+            applied: m.applied,
+            terminal,
+            ok: terminal ? m.phase === 'confirmed' : null,
+          };
+          if (origin) sendVerdict(origin, fields);
+          else {
+            node.send([
+              null,
+              null,
+              { topic: 'truma/command', payload: { id: m.id, effective: m.effective, ...fields } },
+            ]);
+          }
+          if (terminal) endAbsorbed(m.id, fields, origin);
+          // The paper trail: what was asked and what is being written, once;
+          // how it ended, once. Failures are warnings, and said as such.
+          if (m.phase === 'failed' || m.phase === 'rejected-by-panel') {
             node.warn(`command ${m.id} ${m.phase}: ${m.detail}`);
+          } else if (origin && m.phase === 'planned' && !origin.announced) {
+            origin.announced = true;
+            const added = [...origin.notes, ...(m.applied ?? [])];
+            node.log(
+              `command ${m.id} from ${sourceOf(origin.msg, nameOf)}: ${describeIntent(origin.requested)}` +
+                ` → writing ${describeInput(m.effective ?? origin.input)}` +
+                (added.length > 0 ? ` (${added.join('; ')})` : ''),
+            );
+          } else if (terminal) {
+            const counters =
+              m.counters && m.counters.length > 0 ? ` [counters ${m.counters.join(', ')}]` : '';
+            node.log(
+              `command ${m.id} ${m.phase}${origin ? ` after ${since(origin.askedAt)}` : ''}: ${m.detail}${counters}`,
+            );
+          }
           // The control view carries the pending command, so it changed too.
           scheduleEmit();
           showStatus();
@@ -676,6 +987,7 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
           statsIntervalMs: settings.watchdogIntervalMs,
           silenceWarnMs: settings.silenceWarnMs,
           defaultTargetTempRoom: settings.defaultTargetTempRoom,
+          defaultTargetTempAc: settings.defaultTargetTempAc,
           commandTimeoutMs: settings.commandTimeoutMs,
           seedMaxAgeMs: settings.seedMaxAgeMs,
           exclusivity: settings.exclusivity,
@@ -780,68 +1092,209 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
           client.send({ type: 'enable-tx' });
           done();
           return;
-        case 'remember':
+        case 'remember': {
           // Not a command: nothing goes to the bus, no verdict. The control
-          // view changes, so it goes out, and every adapter sees it.
-          if (request.remember.heating) remembered.heating = request.remember.heating.target;
-          if (request.remember.ac) remembered.ac = request.remember.ac.target;
-          scheduleEmit();
-          done();
-          return;
-        case 'command': {
-          commandSeq += 1;
-          const id = `${(msg as { _msgid?: string })._msgid ?? 'cmd'}-${commandSeq}`;
-          // A command refused here is still a command with a verdict. The
-          // error on the input is for the flow; the terminal message on
-          // output 3 is for whoever sent it - an adapter has already shown
-          // the change on its switch or tile, and without this it would hold
-          // that until its revert timer ran out, four minutes later.
-          const refuse = (detail: string) => {
-            send([
-              null,
-              null,
-              {
-                ...msg,
-                topic: 'truma/command',
-                payload: {
-                  id,
-                  phase: 'rejected',
-                  detail,
-                  counters: [],
-                  requested: msg.payload,
-                  intent: request.intent,
-                  terminal: true,
-                  ok: false,
-                },
-              },
-            ]);
-            done(new Error(detail));
-          };
-          if (settings.effectiveMode !== 'active') {
-            refuse(
-              `this node is in ${settings.effectiveMode} mode and cannot change settings; set the mode to active`,
-            );
+          // view changes, so it goes out, and every adapter sees it. Unless
+          // the appliance is being switched on right now - then the setpoint
+          // belongs to that command, and goes to the bus with it.
+          const r = request.remember;
+          if (r.heating) remembered.heating = r.heating.target;
+          if (r.ac) remembered.ac = r.ac.target;
+          const pending = pendingCommand()?.intent;
+          const intent: Intent = {};
+          if (r.heating && pending && sectionAsk(pending.heating) === 'on')
+            intent.heating = { target: r.heating.target };
+          if (r.ac && pending && sectionAsk(pending.ac) === 'on' && pending.ac?.mode !== 'vent')
+            intent.ac = { target: r.ac.target };
+          // With the worker gone the pending command is on its way to being
+          // swept; the setpoint is simply held for the next switch-on, and a
+          // message that is not a command is not answered with a rejection.
+          if ((intent.heating || intent.ac) && client) {
+            startCommand(msg, intent, send, done);
             return;
           }
-          if (!client) {
-            refuse('the worker is not running');
-            return;
-          }
-          const input = toCommandInput(request.intent, currentModes());
-          commandOrigins.set(id, {
-            msg,
-            intent: request.intent,
-            input,
-            phase: 'planned',
-            askedAt: Date.now(),
-          });
-          client.send({ type: 'command', id, input });
-          scheduleEmit();
+          const chosen: string[] = [];
+          if (r.heating) chosen.push(`heating ${r.heating.target} °C`);
+          if (r.ac) chosen.push(`AC ${r.ac.target} °C`);
+          node.log(`next setpoint from ${sourceOf(msg, nameOf)}: ${chosen.join(', ')}`);
+          emitNow();
           done();
           return;
         }
+        case 'command':
+          startCommand(msg, request.intent, send, done);
+          return;
+        case 'clock':
+          startClock(msg, request.clock, send, done);
+          return;
       }
     });
+
+    /**
+     * Send the time to the bus. "now" is read here, at the input, and goes
+     * up when the CP Plus next asks for an upload - seconds later, which a
+     * clock set to the minute does not mind.
+     */
+    const startClock = (
+      msg: NodeMessage,
+      clock: ClockRequest,
+      send: (msg: (NodeMessage | null)[]) => void,
+      done: (err?: Error) => void,
+    ) => {
+      commandSeq += 1;
+      const id = `${(msg as { _msgid?: string })._msgid ?? 'clock'}-${commandSeq}`;
+      const now = new Date();
+      const time: ClockTime =
+        clock === 'now'
+          ? { hours: now.getHours(), minutes: now.getMinutes(), seconds: now.getSeconds() }
+          : clock;
+      const refuse = (detail: string) => {
+        send([
+          null,
+          null,
+          {
+            ...msg,
+            topic: 'truma/command',
+            payload: {
+              id,
+              phase: 'rejected',
+              detail,
+              counters: [],
+              requested: msg.payload,
+              clock: time,
+              terminal: true,
+              ok: false,
+            },
+          },
+        ]);
+        done(new Error(detail));
+      };
+      if (settings.effectiveMode !== 'active') {
+        refuse(
+          `this node is in ${settings.effectiveMode} mode and cannot set the clock; set the mode to active`,
+        );
+        return;
+      }
+      if (!client) {
+        refuse('the worker is not running');
+        return;
+      }
+      clockOrigins.set(id, { msg, time, askedAt: Date.now() });
+      client.send({ type: 'clock', id, time });
+      done();
+    };
+
+    /**
+     * Send a request to the bus - as the whole of what is now asked of the
+     * appliances it names, with the command already pending folded in; see
+     * truma/desired.ts. The commands it carries forward end `merged` when
+     * the worker takes them off, and get this one's verdict.
+     */
+    const startCommand = (
+      msg: NodeMessage,
+      intent: Intent,
+      send: (msg: (NodeMessage | null)[]) => void,
+      done: (err?: Error) => void,
+    ) => {
+      commandSeq += 1;
+      const id = `${(msg as { _msgid?: string })._msgid ?? 'cmd'}-${commandSeq}`;
+      // A command refused here is still a command with a verdict. The
+      // error on the input is for the flow; the terminal message on
+      // output 3 is for whoever sent it - an adapter has already shown
+      // the change on its switch or tile, and without this it would hold
+      // that until its revert timer ran out, four minutes later.
+      const refuse = (detail: string) => {
+        send([
+          null,
+          null,
+          {
+            ...msg,
+            topic: 'truma/command',
+            payload: {
+              id,
+              phase: 'rejected',
+              detail,
+              counters: [],
+              requested: msg.payload,
+              intent,
+              terminal: true,
+              ok: false,
+            },
+          },
+        ]);
+        done(new Error(detail));
+      };
+      if (settings.effectiveMode !== 'active') {
+        refuse(
+          `this node is in ${settings.effectiveMode} mode and cannot change settings; set the mode to active`,
+        );
+        return;
+      }
+      if (!client) {
+        refuse('the worker is not running');
+        return;
+      }
+      const base = pendingCommand();
+      const notes: string[] = [];
+      const merged = mergeIntent(base?.intent ?? null, intent, mergeContext(), notes);
+      // What this message asked for, as sent: a boost the rule turned into
+      // high is remembered as high, so that a later request carrying high
+      // is seen to cover it, and it ends merged rather than cancelled.
+      const asked: Intent =
+        intent.heating?.mode === 'boost' && merged.heating?.mode === 'high'
+          ? { ...intent, heating: { ...intent.heating, mode: 'high' } }
+          : intent;
+      const input = toCommandInput(merged, currentModes());
+      // Which of the commands still waiting this one carries forward: the
+      // live ones whose content survives in it, and the ones already folded
+      // into the newest. One whose content it drops - High, then off - is
+      // over for good, and says so.
+      const absorbs: string[] = [];
+      // Judged on what each one asked for itself, not on the values the node
+      // filled in or carried for it.
+      for (const [older, origin] of commandOrigins) {
+        if (covers(merged, origin.asked)) {
+          absorbedInto.set(older, id);
+          absorbs.push(older);
+        }
+      }
+      if (base) {
+        const earlier = absorbed.get(base.id) ?? [];
+        absorbed.delete(base.id);
+        const kept: CommandOrigin[] = [];
+        for (const origin of earlier) {
+          if (covers(merged, origin.asked)) {
+            kept.push(origin);
+            absorbs.push(origin.id);
+          } else {
+            origin.phase = 'cancelled';
+            sendVerdict(origin, {
+              phase: 'cancelled',
+              detail: 'replaced by a newer command that asks for something else',
+              counters: [],
+              terminal: true,
+              ok: false,
+            });
+          }
+        }
+        if (kept.length > 0) absorbed.set(id, kept);
+      }
+      commandOrigins.set(id, {
+        id,
+        msg,
+        requested: intent,
+        asked,
+        intent: merged,
+        input,
+        absorbs,
+        notes,
+        phase: 'planned',
+        askedAt: Date.now(),
+      });
+      client.send({ type: 'command', id, input });
+      emitNow();
+      done();
+    };
 
     node.on('close', async (done: () => void) => {
       closed = true;

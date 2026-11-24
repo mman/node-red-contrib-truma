@@ -237,6 +237,7 @@ Drag in the **truma** node, set the serial port, and deploy.
 | Confirmation           | off            | For active mode: the real iNet box is disconnected and TX is wired. Without it, active runs as dry-run. |
 | Remember last state    | off            | Restore the last known state after a restart, marked with its age.                                      |
 | Default target         | `18` °C        | Room setpoint used when a heating mode is set without one.                                              |
+| AC default target      | `25` °C        | AC setpoint used when the air conditioner is switched on without one, in cool, hot or auto.             |
 | Command timeout        | `120` s        | How long to wait for the CP Plus to ask for an upload.                                                  |
 | Mutually exclusive     | on             | Heating on switches the AC off and vice versa, in the same command. See [Commands](#commands).          |
 
@@ -248,8 +249,15 @@ object changes settings - see [Controlling the heater](#controlling-the-heater).
 `{ "remember": { "heating": { "target": 23 } } }` (or `"ac"`) is not a command: it sets the
 setpoint the next switch-on will use, which the state carries as `control.heating.nextTarget`
 and `control.ac.nextTarget`, so that every adapter switches on at the same temperature whichever
-UI chose it; the node also keeps these up to date from what the heater reports. Anything else is
-refused on the input with a reason, and never reaches the bus.
+UI chose it; the node also keeps these up to date from what the appliances report - a setpoint
+one is running at, or a change in the one it reports while off, which is somebody at the panel;
+not the first sight of a parked one, which is the unit's own memory (the Aventa reports its last
+setpoint for ever) and would otherwise hide the editor's default - and fills them into any
+switch-on that names no temperature. One that arrives while that appliance is being
+switched on becomes the setpoint of that command instead. `{ "clock": "now" }` sets the CP Plus
+clock to this host's time, `{ "clock": "14:05" }` to a given one - see
+[Setting the clock](#setting-the-clock). Anything else is refused on the input with a reason, and
+never reaches the bus.
 
 ### Outputs
 
@@ -288,7 +296,10 @@ refused on the input with a reason, and never reaches the bus.
    in `rejected-by-panel`, `unconfirmed`, `stalled`, `failed` or `cancelled`. A command the node
    refuses at its input - in passive or dry-run mode, or with no worker - ends in `rejected` at
    once, alongside the error on the input, so an adapter that has already shown the change can
-   take it straight back.
+   take it straight back. A command a newer one carries forward (see
+   [Who owns the truth](#who-owns-the-truth)) reports `merged` with `mergedInto`, which is not
+   terminal: the newer command's verdict is then repeated under its id, and the newer command's
+   messages list what it carries in `absorbed`.
 
 ### Status
 
@@ -302,6 +313,21 @@ refused on the input with a reason, and never reaches the bus.
 
 If no settings ever appear, that is expected when nothing is acting as the iNet box — the
 settings simply are not on the bus to be read.
+
+### The log
+
+At Node-RED's default log level the node keeps a paper trail of what mattered, and nothing else:
+
+- **What was asked, and what went to the bus**, once per command:
+  `command 7f3a-12 from victron heater mode: heating boost → writing heating high 22 °C (boost asked for, high sent: …)`
+  — the sender is the adapter that tagged the message, by its node name, or `flow`.
+- **How it ended**, once: `command 7f3a-12 confirmed after 4.2s: the CP Plus now reports the values that were sent [counters 5, 6, 7, 8]`, or `cancelled`/`unconfirmed`; a request folded into a newer one says `merged into 7f3a-13` and later `confirmed with 7f3a-13`. Failures and rejections by the panel are warnings.
+- **What the CP Plus now reports that it did not before** — heating mode, room and water targets, energy source and power, operating status, error code, and the air conditioner's mode, fan and target:
+  `CP Plus: heating off → high, room target off → 22 °C (command 7f3a-12 confirmed)` — the suffix names the command the change belongs to, `in flight` or just decided, so it is not mistaken for the panel's own doing; a line without one is the panel's. Temperatures, the clock, the display and the bookkeeping are not logged; they change all the time.
+- A setpoint chosen while the appliance is off: `next setpoint from homekit thermostat: heating 23 °C`.
+- Clock writes the same way: `clock write … from flow: 14:05:30`, then `confirmed after 31.0s`.
+
+Everything about the port, the collision guard and the bus - opening, listening, armed, silence, another box answering - was already logged, as were all failures. **Log every frame** remains the firehose for debugging; nothing above needs it.
 
 ## Controlling the heater
 
@@ -348,6 +374,15 @@ in `eco` (heating) or `auto` (AC) when it was off. `on: false` is the mode `off`
 switches the heating on at that temperature; a mode without a target uses the default from the
 editor.
 
+`heating.mode` `boost` is sent as `high` unless the setpoint is more than 10 °C above the room
+temperature the bus reports - the panel's own rule for offering boost (see
+[Things worth knowing](#things-worth-knowing-found-while-building-this)). The rule is applied to
+whatever would put boost on the bus: a request naming it, a pending one, or boost already running
+when only the setpoint moves to within 10 °C of the room. The command's `intent` says `high` while
+its `requested` payload keeps what was asked, the node logs the substitution, and the verdict's
+`applied` names it (`boost asked for, high sent: …`, or `boost running, …`). Room heating only:
+hot water's `boost` is a setpoint, and no room temperature has a say in it.
+
 `energy` follows the Truma app's own coupling: gas always carries 0 W, an electric source keeps
 the power already running or takes 900 W when none was, and a `power` on its own needs an electric
 source to apply to. `ac.fan` cannot be set in `auto`, where the unit picks its own speed and the
@@ -366,6 +401,45 @@ until it has been merged into the settings the CP Plus itself last pushed in thi
 write is a whole buffer, not a delta - so a command sent before any settings have been seen is
 refused too, as is one more than three minutes after the last push.
 
+### Setting the clock
+
+```json
+{ "clock": "now" }
+{ "clock": "14:05" }
+{ "clock": "14:05:30" }
+```
+
+`now` is the host's local time the moment the message arrives - the Pi's timezone, so set that
+first. The node uploads one buffer, cid `0x14`: the clock buffer the CP Plus last pushed, with the
+time of day replaced and everything else - the display mode, the clock source, the constant bytes -
+echoed as it came. That is what inetbox.py sends, and the panel takes it. The verdict comes on
+output 3 like a command's, with `clock` (`{ "hours": 14, "minutes": 5, "seconds": 30 }`) in place
+of `intent`. It is `confirmed` when the panel's next clock push - a minute away at most - reads,
+to within ten seconds, the time sent plus the time since the upload went out; a push that reads
+something else ends it `rejected-by-panel`. Only a push after the upload counts: a panel that
+happened to be close before the write is not taken as proof the write landed.
+
+It is not a setpoint: it is not merged with anything, never shows as pending in the control view,
+and is refused rather than queued while a command is in flight - sync the clock when nothing is
+pending. A command arriving while the clock write waits for its upload replaces it. It needs a
+clock push from this session, at most three minutes old; the panel pushes its clock once a
+minute, and on a cold bus well before the settings, so a sync sent in the first seconds after a
+deploy is refused with a reason.
+
+From a flow, one inject node keeps the clock right: payload JSON `{"clock":"now"}`, _inject once
+after_ 120 seconds, _repeat_ at an interval of 24 hours. In passive or dry-run mode the request is
+refused on the input, like any other write.
+
+The real iNet box has never been seen writing the clock (see
+[Things worth knowing](#things-worth-knowing-found-while-building-this)), so unlike every other
+buffer this node writes, this one is held to inetbox.py's bytes rather than to a capture of the
+genuine box. Watched landing on a real CP Plus on 2026-11-24: a panel running an hour fast was
+sent `12:44:35`; four seconds later it pushed its clock buffer back reading exactly `12:44:35`
+with `clock_source` changed from `manual` to `inetbox` - by the panel itself, the write had echoed
+`manual` - and its next on-the-minute push read `12:45:00`. The panel applies the time when it
+processes the upload, three to four seconds after the message arrived at the node, so its clock
+runs that far behind the host's until the next sync; to the minute, as displayed, it is right.
+
 ### What happens on the bus
 
 A command is written as the real box writes it, byte for byte. The node raises its data-pending
@@ -381,6 +455,74 @@ closes with every upload acknowledged and nothing ever matching.
 The node's own frames come back on the receive side, because LIN is a single wire. Rather than
 discard that echo, the node completes the frame from it and checks it against what it sent: that
 is the collision detector.
+
+### Who owns the truth
+
+The CP Plus is the LIN master and the only authority on what the heater is set to. Everything
+on output 1 - `settings`, `display`, `ac`, and the `control` view derived from them - is written
+from the bus and from nothing else. A command never writes into it: asking for 19 °C changes
+nothing in the state until the CP Plus pushes a settings buffer that says 19 °C. What this side
+keeps of its own is short:
+
+- **One desired state per appliance**, in the node: the whole of what is currently asked of the
+  heating, the water, the air conditioner and the energy selection, which is `control.pending`.
+  Every request from any adapter or flow is laid over it, section by section, and what goes to
+  the bus is always all of it. It sits beside the bus's values, not in place of them, so a UI
+  can show what was asked for while the CP Plus takes its half a minute; the adapters project it
+  over the view they show.
+- **One command in flight**, in the worker. Its buffers are complete write forms, merged into
+  the settings the CP Plus last pushed - the seed - at the moment the command is planned, and
+  not touched after that.
+- **`control.heating.nextTarget`**, **`ac.nextTarget`** and **`ac.nextFan`**: the values
+  switching on will use - a setpoint a slider chose while the appliance was off, else the last
+  one the heater reported, else the editor's default; the fan the air conditioner last ran at.
+  The node fills them into a switch-on that names none, so no adapter has to carry a copy.
+- Each adapter's **own last request**, shown at once until the state carries it as pending, and
+  taken back only on its verdict or its revert timer.
+
+Two situations follow from this, and tests pin both down - in `test/slave.test.ts` under "the
+bus is the truth", in `test/adapter-core.test.ts`, and in `test/node.test.ts`.
+
+**The CP Plus pushes its settings between the request and the upload.** It pushes every 57-72 s
+at rest, and asks for the upload a few seconds after the node raises its flag, so this happens.
+The push wins in the state at once: output 1 goes out with the pushed values and with `pending`
+still set, and the adapters keep showing the request. The command itself is untouched. Its
+buffers were merged when it was planned, so for every field the request did not mention they
+carry that earlier seed, and when they go up they overwrite the push for all of them - a change
+made at the panel in that window of a few seconds is lost. The confirmation is a later push that
+carries the uploaded bytes exactly. A push that does not match is not a verdict by itself, since
+the CP Plus applies the buffers one at a time and pushes between them; and if a push already
+carried what the command asks for, the command still goes up and is confirmed on its
+acknowledgements.
+
+**Three moves in quick succession: the level to High, 22 on the dial, the switch on.** One thing
+a person does, in three requests from as many controls, faster than the CP Plus asks for the
+upload. Each request is laid over the desired state: the first makes it "on, high"; the second
+adds 22; the third's "on" keeps the high rather than resetting it to eco, because the mode is
+resolved from what is asked before what the bus reports. The worker holds one command and
+replaces it with each newer one, but every command it receives is the whole desired state, so
+nothing asked for is lost. Each replaced request ends `merged` on output 3 - not terminal, no
+`ok` yet - and gets the verdict of the command that carried it when the CP Plus has spoken: here
+one upload sequence, with counters 1 to 4, and three `confirmed` messages. A request whose
+content a newer one drops - High, then off - is not carried: it ends `cancelled`, a terminal
+`ok: false`, as it should. A section the request does not name stays as it was asked for, water
+included; off discards the rest of its section; switching one appliance on drops a pending
+switch-on of the other, as the policy would. A flow that wants a clean slate names every section.
+
+Where the newer request lands in the worker matters only for the counters:
+
+- While the seven frames of a buffer are queued for the CP Plus to poll, a few hundred
+  milliseconds, the newer command is held and takes over the moment the buffer is out.
+- Between the buffers of a four-buffer upload, about two seconds apart, the command is `planned`
+  again and the newer one replaces it. The CP Plus may have applied part of the older one; the
+  newer one's full buffers, which carry the same content and more, overwrite it.
+- Once every buffer is up and the command awaits confirmation, the newer one supersedes it, and
+  the CP Plus's pushes decide what is set.
+
+An adapter that sent one of the three sees its request in the state's `pending` - covered by what
+the merged command carries, not necessarily identical to it - and lets the node's view take over
+from its own. The verdict it gets is the merged command's, tagged with its own request's
+sequence number; a verdict on a request it has since moved on from is ignored.
 
 ### Hardware prerequisites, and the first steps
 
@@ -585,10 +727,11 @@ off is the level control's alone - a slider that could switch the heating on wou
 conditioner down with it, by the policy, from a nudge.
 
 **The setpoint controls always show a temperature, never zero.** Off, they show what switching on
-would ask for: the live setpoint if there is one, else the last seen, else the adapter's
-**Heating default** / **AC default** setting. The on/off switch reports the state, so the setpoint
-is free to report degrees - and the two then agree, because flipping the switch on asks for
-exactly the temperature the control is showing.
+would ask for: the live setpoint if there is one, else the next one the truma node holds, else
+the adapter's **Heating default** / **AC default** setting. The on/off switch reports the state,
+so the setpoint is free to report degrees - and the two agree, because flipping the switch on
+names no temperature at all: the truma node fills in the one it holds, which is the one the
+control shows.
 
 The two appliances differ in how often that default is reached. The Combi zeroes its room setpoint
 when the heating is off, so with the heating off there is nothing to show and the default is what
@@ -919,8 +1062,12 @@ has ever been late enough to find out.
 - **The clock is the panel's, and the box never writes it.** Command id `0x14` has not appeared in
   a single capture, and `clock_source` has read "manual" in every one. Closing and reopening the
   Truma app, which does sync the box's own clock over Bluetooth, produced no upload, no raised
-  flag and no `0x14` across two minutes of recording — so a consumer can read the time off the bus
-  but nothing on the bus can set it.
+  flag and no `0x14` across two minutes of recording. The panel does take a `0x14`, though:
+  inetbox.py writes one, and so does this node on request - see
+  [Setting the clock](#setting-the-clock). Seen on 2026-11-24: the panel applies it within four
+  seconds, pushes the clock buffer straight back with the time it was given, and moves
+  `clock_source` to `inetbox` (`0x02`) on its own, even though the write echoed `manual`. So the
+  byte is the panel's record of who set the clock last, not a request flag.
 
 - **The clock is 24-hour on the wire regardless of how the panel displays it.** Confirmed twice
   over: setting 19:43 reads `0x13` rather than `0x07` with a flag, and switching the panel to
@@ -957,8 +1104,12 @@ has ever been late enough to find out.
 
   Two quirks. The field is a fan level, and both SMS and the Truma app offer only eco and high, so
   boost is panel-only. And the panel refused to offer boost at a 17 °C setpoint until the target
-  was raised to 23 °C — so the mode may not be independent of the target, which anything writing
-  these fields should establish rather than assume.
+  was raised to 23 °C. Truma's CP Plus instructions give the rule: boost is offered only when the
+  selected room temperature is more than 10 °C above the current one, and the room was at 9 °C
+  that day. Sent over the bus below that threshold (room 12 °C, target 20 °C, 2026-11-13), the
+  CP Plus took the write, reported boost for forty seconds, then dropped back to eco by itself,
+  and the command was never confirmed. So the truma node sends boost as high unless the rule
+  holds, rather than ask for a level the panel will not keep.
 
 - **`operating_status` does not match the documented table.** A real Combi 6 E reported `0x02`
   while idle and `0x06` then `0x07` as the burner lit. inetbox.py lists `0`, `1`, `4` and `5`.
@@ -1018,10 +1169,11 @@ Several enumerations are also incomplete. An unrecognised code decodes as
 `{ code: 0x7a, label: "unknown (0x7a)", known: false }` rather than being dropped, so a capture
 will tell you when something new turns up.
 
-Three things turn out not to be reachable from the iNet box at all, which is worth knowing before
-looking for them. The **clock** is set on the panel: the box has never written cid `0x14` in any
-capture, and reconnecting the app over Bluetooth - which does sync the box's own clock - puts
-nothing on the bus. **Fan-only ventilation** is panel-only; the app offers no fan control until
+Three things the real iNet box never does, which is worth knowing before looking for them in a
+capture. The **clock** it never writes: cid `0x14` appears in no capture, and reconnecting the app
+over Bluetooth - which does sync the box's own clock - puts nothing on the bus; this node writes
+it on request all the same, as inetbox.py does - see [Setting the clock](#setting-the-clock).
+**Fan-only ventilation** is panel-only; the app offers no fan control until
 the heating is on, and then only the heating fan level. And **boost** is panel-only too: the app,
 like SMS, offers eco and high alone.
 

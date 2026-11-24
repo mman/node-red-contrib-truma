@@ -228,8 +228,10 @@ function learn(control: TrumaControl, memory: VictronMemory): VictronMemory {
   if (control.heating.mode && control.heating.mode !== 'off') m.heatingLevel = control.heating.mode;
   if (control.water.mode && control.water.mode !== 'off') m.waterLevel = control.water.mode;
   if (control.ac.mode && control.ac.mode !== 'off') m.acMode = control.ac.mode;
-  if (control.ac.on && control.ac.fan && (AC_FANS as readonly string[]).includes(control.ac.fan))
-    m.acFan = control.ac.fan as AcFanLabel;
+  // While running, the speed frame 0x17 reports; switched off it reports
+  // `low` whatever the fan was, and the node holds the one last run at.
+  const fan = control.ac.on ? control.ac.fan : control.ac.nextFan;
+  if (fan && (AC_FANS as readonly string[]).includes(fan)) m.acFan = fan as AcFanLabel;
   return m;
 }
 
@@ -312,7 +314,6 @@ export function fromDbus(
   msg: VictronMessage,
   control: TrumaControl,
   memory: VictronMemory,
-  options: VictronOptions,
 ): { intent: Intent | null; memory: VictronMemory; note?: string; remember?: RememberRequest } {
   const m = learn(control, memory);
   const path = String(msg.source_path);
@@ -330,14 +331,11 @@ export function fromDbus(
   // already put State 1 into what we last sent, so it reads as our own echo
   // and is dropped - one tap, one command. Its off button writes `/State` 0
   // alone, which is the same off as the legacy toggle's.
-  // Switching on always names a temperature - the last one seen, or the
-  // configured default - so that what the GX shows on the setpoint control is
-  // what flipping the switch actually asks for.
+  // Switching on names no temperature: the truma node fills in the next
+  // setpoint it holds, which is what the setpoint control shows - and what
+  // a slider moved a moment ago has already told it.
   const heatingOn = (mode?: Exclude<HeatingModeLabel, 'off'>): Intent => ({
-    heating: {
-      ...(mode ? { mode } : { on: true }),
-      target: m.roomTarget ?? options.defaultTarget,
-    },
+    heating: mode ? { mode } : { on: true },
   });
 
   switch (role) {
@@ -380,24 +378,12 @@ export function fromDbus(
     }
     case 'ac-switch':
       if (!isState) return { intent: null, memory: m };
-      return {
-        intent:
-          index === 0
-            ? { ac: { on: false } }
-            : { ac: { on: true, target: m.acTarget ?? options.defaultAcTarget } },
-        memory: m,
-      };
+      return { intent: index === 0 ? { ac: { on: false } } : { ac: { on: true } }, memory: m };
     case 'ac-mode': {
       // The air conditioner's on/off and mode in one control. Switching on
-      // names the setpoint the way the setpoint control shows it - the last
-      // seen, else the default - so the two agree; vent has no setpoint.
-      const acOn = (mode: Exclude<AcModeLabel, 'off'>): Intent => ({
-        ac: {
-          mode,
-          fan: m.acFan,
-          ...(mode === 'vent' ? {} : { target: m.acTarget ?? options.defaultAcTarget }),
-        },
-      });
+      // names neither fan nor setpoint: the truma node fills both from what
+      // it holds, which is what the other controls show.
+      const acOn = (mode: Exclude<AcModeLabel, 'off'>): Intent => ({ ac: { mode } });
       if (isState) {
         return { intent: index === 0 ? { ac: { on: false } } : acOn(m.acMode), memory: m };
       }
@@ -410,7 +396,7 @@ export function fromDbus(
       if (isState) {
         // The fan's own switch: off is the unit off; on, with the unit off, is ventilation.
         if (index === 0) return { intent: { ac: { on: false } }, memory: m };
-        return { intent: control.ac.on ? null : { ac: { mode: 'vent', fan: m.acFan } }, memory: m };
+        return { intent: control.ac.on ? null : { ac: { mode: 'vent' } }, memory: m };
       }
       const fan = level(AC_FANS);
       if (!fan) return { intent: null, memory: m, note: `no segment ${index}` };
@@ -463,7 +449,7 @@ export function victronMapping(
   return {
     ready: (control) => victronReady(role, control),
     toOut: (control, memory) => toDbus(role, control, memory, options),
-    fromIn: (msg, control, memory) => fromDbus(role, msg, control, memory, options),
+    fromIn: (msg, control, memory) => fromDbus(role, msg, control, memory),
     // A change we made comes back without the leading slash we never sent -
     // and not always at once, so anything we sent lately counts as ours.
     echo: (msg, lastOut, recent) => {

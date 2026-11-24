@@ -28,7 +28,13 @@
  * Pure: state in, control out.
  */
 
-import type { AcModeLabel, EnergySourceLabel, HeatingModeLabel, WaterLabel } from './command.js';
+import type {
+  AcFanLabel,
+  AcModeLabel,
+  EnergySourceLabel,
+  HeatingModeLabel,
+  WaterLabel,
+} from './command.js';
 import { CP_PLUS_DISPLAY_HEATING_ON, type Enumerated } from './conversions.js';
 import { AC_MODES, ENERGY_SOURCES, HEATING_MODES, WATER_MODES, type Intent } from './intent.js';
 import type { CommandPhase } from './slave.js';
@@ -80,6 +86,8 @@ export interface TrumaControl {
     target: number | null;
     /** As for the heating; the Aventa reports a target while off, this may differ from it. */
     nextTarget: number | null;
+    /** The fan switching on will use: the one the unit last ran at, held by the truma node. */
+    nextFan: AcFanLabel | null;
     /** The air conditioner's own sensor. */
     current: number | null;
     /** No better signal than `on` is decoded yet. */
@@ -116,8 +124,8 @@ export interface ControlInputs {
   mode: ControlMode;
   persistedAgeMs: number | null;
   pending: PendingCommand | null;
-  /** What the node holds as the next setpoints; see TrumaControl.heating.nextTarget. */
-  remembered?: { heating: number | null; ac: number | null };
+  /** What the node holds as the next values; see TrumaControl.heating.nextTarget. */
+  remembered?: { heating: number | null; ac: number | null; acFan?: AcFanLabel | null };
 }
 
 /** The boiler status codes that mean "heating" rather than "done". */
@@ -182,6 +190,7 @@ export function deriveControl(inputs: ControlInputs): TrumaControl {
       fan: labelIn(ac.fanSpeed, AC_FANS_SEEN),
       target: ac.targetTemp,
       nextTarget: inputs.remembered?.ac ?? null,
+      nextFan: inputs.remembered?.acFan ?? null,
       current: ac.ambientTemp,
       active: acMode === null ? null : acMode !== 'off',
     },

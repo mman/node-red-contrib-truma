@@ -41,7 +41,7 @@ const ask = (
   payload: unknown,
   control: TrumaControl,
   memory = initialMemory(),
-) => fromDbus(role, { source_path: `/${P}${path}`, payload }, control, memory, options);
+) => fromDbus(role, { source_path: `/${P}${path}`, payload }, control, memory);
 
 describe('the Victron layout', () => {
   it('describes a creatable node for every role', () => {
@@ -115,25 +115,22 @@ describe('heater controls', () => {
     expect(out('heater-setpoint', idle, seen)[D]).toBe(21);
   });
 
-  it('switch on at the last setpoint, or the default, and off', () => {
-    expect(ask('heater-switch', 'State', 1, idle).intent).toEqual({
-      heating: { on: true, target: options.defaultTarget },
-    });
+  it('switch on, leaving the setpoint to the truma node, and off', () => {
+    // No temperature named: the node fills in the next setpoint it holds,
+    // which the slider shows - and which a slider moved a moment ago has
+    // already told it, where this node's own copy might still be stale.
+    expect(ask('heater-switch', 'State', 1, idle).intent).toEqual({ heating: { on: true } });
     const m = toDbus('heater-switch', heating, initialMemory(), options).memory;
-    expect(ask('heater-switch', 'State', 1, idle, m).intent).toEqual({
-      heating: { on: true, target: 21 },
-    });
+    expect(ask('heater-switch', 'State', 1, idle, m).intent).toEqual({ heating: { on: true } });
     expect(ask('heater-switch', 'State', 0, heating).intent).toEqual({ heating: { on: false } });
     expect(ask('heater-switch', 'Dimming', 1, idle).intent).toBeNull();
   });
 
   it('take a tapped segment as the level, switching on if need be', () => {
     expect(ask('heater-mode', 'Dimming', 3, heating).intent).toEqual({
-      heating: { mode: 'boost', target: 21 },
+      heating: { mode: 'boost' },
     });
-    expect(ask('heater-mode', 'Dimming', 1, idle).intent).toEqual({
-      heating: { mode: 'eco', target: options.defaultTarget },
-    });
+    expect(ask('heater-mode', 'Dimming', 1, idle).intent).toEqual({ heating: { mode: 'eco' } });
     expect(ask('heater-mode', 'Dimming', 9, idle)).toMatchObject({
       intent: null,
       note: 'no segment 9',
@@ -141,9 +138,7 @@ describe('heater controls', () => {
     // The control's own switch: off, or on at the level its segment shows.
     expect(ask('heater-mode', 'State', 0, heating).intent).toEqual({ heating: { on: false } });
     const m = toDbus('heater-mode', heating, initialMemory(), options).memory;
-    expect(ask('heater-mode', 'State', 1, idle, m).intent).toEqual({
-      heating: { mode: 'high', target: 21 },
-    });
+    expect(ask('heater-mode', 'State', 1, idle, m).intent).toEqual({ heating: { mode: 'high' } });
   });
 
   it('change the setpoint of a running heater, and only remember it for one that is off', () => {
@@ -162,21 +157,18 @@ describe('heater controls', () => {
     expect(a.remember).toEqual({ ac: { target: 24 } });
   });
 
-  it('switch on at the next target the node holds, whichever UI chose it', () => {
+  it('show the next target the node holds, whichever UI chose it', () => {
     // What went wrong at the real heater: the slider's adapter remembered 23,
     // the level control's adapter - another node, another memory - switched
-    // on at 20. The node now publishes the next target to every adapter.
+    // on at 20. The node publishes the next target to every adapter, and
+    // fills it into a switch-on itself, so no adapter carries a copy.
     const next = { ...idle, heating: { ...idle.heating, nextTarget: 23 } };
     expect(out('heater-setpoint', next)[D]).toBe(23);
-    expect(ask('heater-mode', 'Dimming', 2, next).intent).toEqual({
-      heating: { mode: 'high', target: 23 },
-    });
+    expect(ask('heater-mode', 'Dimming', 2, next).intent).toEqual({ heating: { mode: 'high' } });
     // The Aventa reports a target while off; what the node holds wins over it.
     const acNext = { ...idle, ac: { ...idle.ac, nextTarget: 26 } };
     expect(out('ac-setpoint', acNext)[D]).toBe(26);
-    expect(ask('ac-mode', 'Dimming', 2, acNext).intent).toEqual({
-      ac: { mode: 'cool', fan: 'low', target: 26 },
-    });
+    expect(ask('ac-mode', 'Dimming', 2, acNext).intent).toEqual({ ac: { mode: 'cool' } });
     // Running, the real target is what counts.
     expect(
       out('heater-setpoint', { ...heating, heating: { ...heating.heating, nextTarget: 23 } })[D],
@@ -241,28 +233,21 @@ describe('air conditioner controls', () => {
   });
 
   it('switch, choose a mode, a fan and a setpoint', () => {
-    expect(ask('ac-switch', 'State', 1, idle).intent).toEqual({
-      ac: { on: true, target: options.defaultAcTarget },
-    });
+    // Switching on and choosing a mode name neither fan nor setpoint: the
+    // truma node fills both from what it holds, which the other controls show.
+    expect(ask('ac-switch', 'State', 1, idle).intent).toEqual({ ac: { on: true } });
     expect(ask('ac-switch', 'State', 0, cooling).intent).toEqual({ ac: { on: false } });
     expect(ask('ac-mode', 'State', 0, cooling).intent).toEqual({ ac: { on: false } });
-    // The mode control is the on/off too, so switching on through it names
-    // the setpoint, as the setpoint control shows it: the Aventa's own 22 here.
-    expect(ask('ac-mode', 'State', 1, idle).intent).toEqual({
-      ac: { mode: 'auto', fan: 'low', target: 22 },
-    });
-    // Vent has no setpoint and asks for none.
-    expect(ask('ac-mode', 'Dimming', 1, idle).intent).toEqual({ ac: { mode: 'vent', fan: 'low' } });
-    expect(ask('ac-mode', 'Dimming', 3, cooling).intent).toEqual({
-      ac: { mode: 'hot', fan: 'mid', target: 22 },
-    });
+    expect(ask('ac-mode', 'State', 1, idle).intent).toEqual({ ac: { mode: 'auto' } });
+    expect(ask('ac-mode', 'Dimming', 1, idle).intent).toEqual({ ac: { mode: 'vent' } });
+    expect(ask('ac-mode', 'Dimming', 3, cooling).intent).toEqual({ ac: { mode: 'hot' } });
     expect(ask('ac-fan', 'Dimming', 4, cooling).intent).toEqual({ ac: { fan: 'night' } });
     expect(ask('ac-setpoint', 'Dimming', 24, cooling).intent).toEqual({ ac: { target: 24 } });
   });
 
   it('let the fan on its own mean ventilation, as the HomeKit fan does', () => {
     expect(ask('ac-fan', 'Dimming', 3, idle).intent).toEqual({ ac: { mode: 'vent', fan: 'high' } });
-    expect(ask('ac-fan', 'State', 1, idle).intent).toEqual({ ac: { mode: 'vent', fan: 'low' } });
+    expect(ask('ac-fan', 'State', 1, idle).intent).toEqual({ ac: { mode: 'vent' } });
     expect(ask('ac-fan', 'State', 1, cooling).intent).toBeNull();
     expect(ask('ac-fan', 'State', 0, venting).intent).toEqual({ ac: { on: false } });
     const target = ask('ac-setpoint', 'Dimming', 25, venting);
@@ -313,13 +298,12 @@ describe('the setpoint defaults', () => {
     expect(at('heater-setpoint', idle, seen)).toBe(21);
   });
 
-  it('switch on at whatever the control is showing, so the two agree', () => {
+  it('switch on without naming a setpoint: the node fills in the one the control shows', () => {
     const fromGx = (role: VictronRole, control: TrumaControl) =>
-      fromDbus(role, { source_path: `/${P}State`, payload: 1 }, control, initialMemory(), opts)
-        .intent;
-    expect(fromGx('heater-switch', idle)).toEqual({ heating: { on: true, target: 20 } });
-    expect(fromGx('ac-switch', idle)).toEqual({ ac: { on: true, target: 22 } });
-    expect(fromGx('ac-switch', acUnknown)).toEqual({ ac: { on: true, target: 25 } });
+      fromDbus(role, { source_path: `/${P}State`, payload: 1 }, control, initialMemory()).intent;
+    expect(fromGx('heater-switch', idle)).toEqual({ heating: { on: true } });
+    expect(fromGx('ac-switch', idle)).toEqual({ ac: { on: true } });
+    expect(fromGx('ac-switch', acUnknown)).toEqual({ ac: { on: true } });
   });
 
   it('start the slider at the panel minimum, so there is no "below it is off"', () => {
@@ -358,7 +342,7 @@ describe('a single-choice stepped control, through the adapter loop', () => {
 
   it('turns a tapped step into one command: the Dimming acts, the State that follows is an echo', () => {
     const r = run('ac-mode', [seen(idle), gx('Dimming', 2, 1), gx('State', 1, 2)]);
-    expect(r[1]!.intent).toEqual({ ac: { mode: 'cool', fan: 'low', target: 22 } });
+    expect(r[1]!.intent).toEqual({ ac: { mode: 'cool' } });
     // Our own projection already shows the switch on, so the GUI's State 1
     // is indistinguishable from the echo of what we sent, and is dropped.
     expect(r[1]!.emit).toMatchObject({ [S]: 1, [D]: 2 });
@@ -369,7 +353,7 @@ describe('a single-choice stepped control, through the adapter loop', () => {
 
   it('does the same for the heating level and the hot water', () => {
     const heat = run('heater-mode', [seen(idle), gx('Dimming', 3, 1), gx('State', 1, 2)]);
-    expect(heat[1]!.intent).toEqual({ heating: { mode: 'boost', target: options.defaultTarget } });
+    expect(heat[1]!.intent).toEqual({ heating: { mode: 'boost' } });
     expect(heat[2]!.intent).toBeNull();
     const water = run('water-mode', [seen(idle), gx('Dimming', 1, 1), gx('State', 1, 2)]);
     expect(water[1]!.intent).toEqual({ water: { mode: 'eco' } });

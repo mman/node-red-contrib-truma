@@ -30,6 +30,7 @@ describe('deriveControl on the real captures', () => {
       fan: null,
       target: null,
       nextTarget: null,
+      nextFan: null,
       current: null,
       active: null,
     });

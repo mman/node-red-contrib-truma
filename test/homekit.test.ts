@@ -36,7 +36,7 @@ const ask = (
   chars: Record<string, unknown>,
   control: TrumaControl,
   memory = initialMemory(),
-) => fromCharacteristics(role, chars, control, memory, options);
+) => fromCharacteristics(role, chars, control, memory);
 
 /** The characteristics each HAP service can carry, from hap-nodejs 0.12. */
 const SERVICE_CHARACTERISTICS: Record<string, string[]> = {
@@ -144,13 +144,16 @@ describe('room thermostat', () => {
     expect(out('room-thermostat', idle, m).out.TargetTemperature).toBe(21);
   });
 
-  it('turns Heat into "on at the shown target", and Off into off', () => {
+  it('turns Heat into "on", leaving the temperature to the truma node, and Off into off', () => {
+    // No temperature named: the node fills in the next setpoint it holds,
+    // which is what the dial shows - and what a slider on another UI may
+    // have told it a moment ago, which this node's copy would not know.
     expect(ask('room-thermostat', { TargetHeatingCoolingState: 1 }, idle).intent).toEqual({
-      heating: { on: true, target: 18 },
+      heating: { on: true },
     });
     const m = out('room-thermostat', heating).memory;
     expect(ask('room-thermostat', { TargetHeatingCoolingState: 1 }, idle, m).intent).toEqual({
-      heating: { on: true, target: 21 },
+      heating: { on: true },
     });
     expect(ask('room-thermostat', { TargetHeatingCoolingState: 0 }, heating).intent).toEqual({
       heating: { on: false },
@@ -182,12 +185,10 @@ describe('room fan (the heating level)', () => {
     ).toBe(100);
   });
 
-  it('switches on at the next target the node holds', () => {
+  it('shows the next target the node holds, and switches on without naming one', () => {
     const next = { ...idle, heating: { ...idle.heating, nextTarget: 23 } };
     expect(out('room-thermostat', next).out.TargetTemperature).toBe(23);
-    expect(ask('room-fan', { Active: 1 }, next).intent).toEqual({
-      heating: { on: true, target: 23 },
-    });
+    expect(ask('room-fan', { Active: 1 }, next).intent).toEqual({ heating: { on: true } });
   });
 
   it('turns a speed into a level, snapping to the three the heater has', () => {
@@ -199,18 +200,16 @@ describe('room fan (the heating level)', () => {
       [84, 'boost'],
       [100, 'boost'],
     ] as const) {
-      // The running target is kept; only the level changes.
+      // Only the level changes; the target is the heater's or the node's to keep.
       expect(ask('room-fan', { RotationSpeed: speed }, heating).intent, `${speed}`).toEqual({
-        heating: { mode, target: 21 },
+        heating: { mode },
       });
     }
     expect(ask('room-fan', { RotationSpeed: 0 }, heating).intent).toEqual({
       heating: { on: false },
     });
     expect(ask('room-fan', { Active: 0 }, heating).intent).toEqual({ heating: { on: false } });
-    expect(ask('room-fan', { Active: 1 }, idle).intent).toEqual({
-      heating: { on: true, target: 18 },
-    });
+    expect(ask('room-fan', { Active: 1 }, idle).intent).toEqual({ heating: { on: true } });
   });
 });
 
@@ -321,15 +320,16 @@ describe('air conditioner', () => {
     ).toBe(true);
   });
 
-  it('switches on in cool with the remembered fan and setpoint', () => {
-    // Switched on from off: cool, and the fan the unit last ran at - none
-    // yet here, so low - with the setpoint the frame still shows.
-    expect(ask('ac-thermostat', { TargetHeatingCoolingState: 2 }, idle).intent).toMatchObject({
-      ac: { mode: 'cool', fan: 'low' },
+  it('switches on in cool, leaving the fan and the setpoint to the truma node', () => {
+    // Switched on from off: cool. The fan the unit last ran at and the
+    // setpoint are the node's to fill in; the tile shows them from the
+    // same source, so the two agree.
+    expect(ask('ac-thermostat', { TargetHeatingCoolingState: 2 }, idle).intent).toEqual({
+      ac: { mode: 'cool' },
     });
     const m = out('ac-thermostat', cooling).memory;
     expect(ask('ac-thermostat', { TargetHeatingCoolingState: 2 }, idle, m).intent).toEqual({
-      ac: { mode: 'cool', fan: 'mid', target: 22 },
+      ac: { mode: 'cool' },
     });
     expect(
       ask('ac-thermostat', { TargetHeatingCoolingState: 2, TargetTemperature: 25 }, idle).intent,
@@ -338,22 +338,22 @@ describe('air conditioner', () => {
       ac: { on: false },
     });
     expect(ask('ac-thermostat', { TargetTemperature: 24 }, cooling).intent).toEqual({
-      ac: { mode: 'cool', fan: 'mid', target: 24 },
+      ac: { mode: 'cool', target: 24 },
     });
     // Running hot or auto from the panel: a setpoint change keeps that mode.
     const hot = projectIntent(idle, { ac: { mode: 'hot', fan: 'low', target: 24 } });
     expect(ask('ac-thermostat', { TargetTemperature: 26 }, hot).intent).toEqual({
-      ac: { mode: 'hot', fan: 'low', target: 26 },
+      ac: { mode: 'hot', target: 26 },
     });
     // A temperature on a unit that is off switches it on, as on the other thermostats.
     expect(ask('ac-thermostat', { TargetTemperature: 20 }, idle).intent).toEqual({
-      ac: { mode: 'cool', fan: 'low', target: 20 },
+      ac: { mode: 'cool', target: 20 },
     });
     expect(ask('ac-thermostat', {}, cooling).intent).toBeNull();
   });
 
   it('lets the fan on its own mean ventilation', () => {
-    expect(ask('ac-fan', { Active: 1 }, idle).intent).toEqual({ ac: { mode: 'vent', fan: 'low' } });
+    expect(ask('ac-fan', { Active: 1 }, idle).intent).toEqual({ ac: { mode: 'vent' } });
     expect(ask('ac-fan', { RotationSpeed: 100 }, idle).intent).toEqual({
       ac: { mode: 'vent', fan: 'high' },
     });

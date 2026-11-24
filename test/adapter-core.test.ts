@@ -113,9 +113,17 @@ describe('adapter core: a request from outside', () => {
   });
 
   it('hands over to the node once the state carries the command as pending', () => {
+    // The node's pending command is the whole of what is asked - our
+    // request folded in with the mode resolved and whatever else was
+    // pending - so it is recognised by what it carries, not by equality.
     const pendingState: TrumaControl = {
       ...idle,
-      pending: { id: 'x', phase: 'planned', intent: { heating: { target: 19 } }, sinceMs: 5 },
+      pending: {
+        id: 'x',
+        phase: 'planned',
+        intent: { heating: { on: true, mode: 'high', target: 19 }, water: { mode: 'hot' } },
+        sinceMs: 5,
+      },
     };
     const { state, results } = run([
       { kind: 'state', control: idle, tMs: 0 },
@@ -126,6 +134,25 @@ describe('adapter core: a request from outside', () => {
     // Still shown as done: the pending command projects the same way.
     expect(results[2]!.emit).toBeNull();
     expect(effectiveControl(state)!.heating).toMatchObject({ on: true, target: 19 });
+  });
+
+  it('keeps its request while the pending command asks for something else', () => {
+    // Somebody switched the heating off just after we asked for 19: the
+    // node's pending command does not carry our request, so we hold it -
+    // and the verdict on ours, cancelled, is what takes it back.
+    const pendingOff: TrumaControl = {
+      ...idle,
+      pending: { id: 'y', phase: 'planned', intent: { heating: { on: false } }, sinceMs: 5 },
+    };
+    const { state, results } = run([
+      { kind: 'state', control: idle, tMs: 0 },
+      { kind: 'integration', message: { set: 19 }, tMs: 1 },
+      { kind: 'state', control: pendingOff, tMs: 2 },
+      { kind: 'verdict', ok: false, detail: 'cancelled', mine: true, seq: 1, tMs: 3 },
+    ]);
+    expect(results[2]!.emit).toBeNull();
+    expect(results[3]!.emit).toEqual({ value: 0, on: false });
+    expect(state.local).toBeNull();
   });
 
   it('keeps a request shown while the state has not caught up, then stops on the verdict', () => {
@@ -235,6 +262,54 @@ describe('adapter core: a request from outside', () => {
       opts,
     );
     expect(after.intent).toEqual({ heating: { target: 25 } });
+  });
+
+  it('keeps showing its request while the heater reports its own values before the upload', () => {
+    // The CP Plus pushes its settings every minute or so, and a push can land
+    // between the request and the upload. The state carries the bus's values
+    // - the truth - with the request as pending beside them, and the outside
+    // system goes on seeing the request until the verdict.
+    const pushed: TrumaControl = {
+      ...projectIntent(idle, { heating: { on: true, mode: 'eco', target: 23 } }),
+      pending: { id: 'x', phase: 'planned', intent: { heating: { target: 19 } }, sinceMs: 500 },
+    };
+    const { results, state } = run([
+      { kind: 'state', control: idle, tMs: 0 },
+      { kind: 'integration', message: { set: 19 }, tMs: 1 },
+      { kind: 'state', control: pushed, tMs: 2 },
+    ]);
+    expect(results[1]!.emit).toEqual({ value: 19, on: true });
+    expect(results[2]!.emit).toBeNull();
+    expect(state.local).toBeNull();
+    expect(state.control!.heating.target).toBe(23);
+    expect(effectiveControl(state)!.heating.target).toBe(19);
+  });
+
+  it('ignores the verdict of a request it has since superseded', () => {
+    // Three moves of a dial within a second: the node replaces each request
+    // with the next, so the first two come back cancelled while the dial
+    // shows the third. Taking either as the verdict on the third snapped
+    // the dial back for a moment and logged a revert that never happened.
+    const { results, state } = run([
+      { kind: 'state', control: idle, tMs: 0 },
+      { kind: 'integration', message: { set: 20 }, tMs: 1 },
+      { kind: 'integration', message: { set: 22 }, tMs: 2 },
+      { kind: 'integration', message: { set: 18 }, tMs: 3 },
+      { kind: 'verdict', ok: false, detail: 'replaced', mine: true, seq: 1, tMs: 4 },
+      { kind: 'verdict', ok: false, detail: 'replaced', mine: true, seq: 2, tMs: 5 },
+    ]);
+    expect(results[4]!.emit).toBeNull();
+    expect(results[5]!.emit).toBeNull();
+    expect(state.local).toMatchObject({ seq: 3, intent: { heating: { target: 18 } } });
+    // The third's own verdict still counts.
+    const own = step(
+      state,
+      { kind: 'verdict', ok: false, detail: 'rejected-by-panel', mine: true, seq: 3, tMs: 6 },
+      mapping,
+      opts,
+    );
+    expect(own.emit).toEqual({ value: 0, on: false });
+    expect(own.state.local).toBeNull();
   });
 
   it('ignores verdicts on other people’s commands', () => {

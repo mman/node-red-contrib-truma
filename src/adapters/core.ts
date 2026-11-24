@@ -21,15 +21,18 @@
  */
 
 import { projectIntent, type TrumaControl } from '../truma/control.js';
-import type { Intent, RememberRequest } from '../truma/intent.js';
+import { covers, type Intent, type RememberRequest } from '../truma/intent.js';
 
 /** What an adapter puts out: a flat record of values the other side understands. */
 export type OutValues = Record<string, number | boolean>;
 
 export type AdapterInput<I> =
   | { kind: 'state'; control: TrumaControl; tMs: number }
-  /** A terminal verdict on a command; `mine` when it was this adapter's. */
-  | { kind: 'verdict'; ok: boolean; detail: string; mine: boolean; tMs: number }
+  /**
+   * A terminal verdict on a command; `mine` when it was this adapter's, and
+   * `seq` the number its intent went out with, where the verdict carries it.
+   */
+  | { kind: 'verdict'; ok: boolean; detail: string; mine: boolean; seq?: number; tMs: number }
   /** Something the outside system said. */
   | { kind: 'integration'; message: I; tMs: number }
   | { kind: 'tick'; tMs: number };
@@ -151,10 +154,6 @@ export function effectiveControl<M>(s: AdapterState<M>): TrumaControl | null {
   return c;
 }
 
-function sameIntent(a: Intent, b: Intent): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
-}
-
 export function step<I, M>(
   s: AdapterState<M>,
   input: AdapterInput<I>,
@@ -212,9 +211,10 @@ export function step<I, M>(
   switch (input.kind) {
     case 'state': {
       let local = s.local;
-      // The node now carries the command we sent; its view of it is better
-      // than ours, since it will see the verdict first.
-      if (local && input.control.pending && sameIntent(input.control.pending.intent, local.intent))
+      // The node now carries the command we sent - on its own or folded into
+      // a newer one with more in it; its view is better than ours, since it
+      // will see the verdict first.
+      if (local && input.control.pending && covers(input.control.pending.intent, local.intent))
         local = null;
       return refresh({ ...s, control: input.control, local });
     }
@@ -247,6 +247,11 @@ export function step<I, M>(
 
     case 'verdict': {
       if (!input.mine || !s.local) return none(s);
+      // Three moves of a dial within a second are three requests, and the
+      // node replaces each with the next: the first two come back cancelled
+      // while the dial shows the third. A verdict on a request this adapter
+      // has since superseded says nothing about the one it is showing.
+      if (input.seq !== undefined && input.seq !== s.local.seq) return none(s);
       // Either way the command is over. On failure the real values come back
       // out right now. On success nothing goes out: the state that carries
       // the confirmed values is on its way, and recomputing from the last

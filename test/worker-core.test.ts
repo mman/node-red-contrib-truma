@@ -16,6 +16,8 @@ import {
   type FakeWritablePort,
 } from './fake-port.js';
 import { ScriptedMaster } from './scripted-master.js';
+import { timePayload } from './session.js';
+import { COMMAND_TIME } from '../src/truma/fields.js';
 import { toHex } from './helpers.js';
 
 /** A core with a fake clock, fake timers, and fake ports; the master drives it. */
@@ -114,6 +116,14 @@ describe('WorkerCore in dry-run mode', () => {
     const r = await rig('dry-run');
     await r.core.handle({ type: 'command', id: 'x', input: { heatingMode: 'eco' } });
     expect(r.of('command-update')[0]).toMatchObject({ id: 'x', phase: 'failed' });
+    expect(r.of('command-update')[0]!.detail).toContain('dry-run');
+    await r.core.close('test');
+  });
+
+  it('refuses a clock write the same way', async () => {
+    const r = await rig('dry-run');
+    await r.core.handle({ type: 'clock', id: 't', time: { hours: 9, minutes: 7, seconds: 5 } });
+    expect(r.of('command-update')[0]).toMatchObject({ id: 't', phase: 'failed' });
     expect(r.of('command-update')[0]!.detail).toContain('dry-run');
     await r.core.close('test');
   });
@@ -240,6 +250,37 @@ describe('WorkerCore in active mode', () => {
     await r.core.close('test');
   });
 
+  it('carries a clock write through to confirmation', async () => {
+    const r = await rig('active');
+    await r.clearGuard();
+    const time = { hours: 9, minutes: 7, seconds: 5 };
+    // The guard has passed, but the panel has not pushed its clock.
+    await r.core.handle({ type: 'clock', id: 't0', time });
+    expect(r.of('command-update').at(-1)).toMatchObject({ id: 't0', phase: 'failed' });
+    expect(r.of('command-update').at(-1)!.detail).toContain('clock');
+
+    await r.master.download(COMMAND_TIME.cid, 0, timePayload(14, 5, 30));
+    await r.core.handle({ type: 'clock', id: 't1', time });
+    expect(r.of('command-update').at(-1)).toMatchObject({ id: 't1', phase: 'planned' });
+    expect(toHex((await r.master.poll18())!)).toMatch(new RegExp(`^${hexOf(DATA_PENDING_READY)}`));
+    const frames = await r.master.requestUpload();
+    expect(frames).toHaveLength(7);
+    expect(toHex(frames[3]!)).toMatch(/^03 23 09 07 05 00 00 00 /);
+    expect(r.of('command-update').at(-1)).toMatchObject({ phase: 'awaiting-ack' });
+    expect(toHex((await r.master.poll18())!)).toMatch(new RegExp(`^${hexOf(DATA_PENDING_IDLE)}`));
+
+    await r.master.acknowledge(1);
+    expect(r.of('command-update').at(-1)).toMatchObject({ phase: 'acked', counters: [1] });
+    // The box's own upload went past the decoder too; the state keeps the
+    // panel's clock until the panel says otherwise.
+    expect(r.core.currentState.settings.wallTime).toBe('14:05:30');
+    // The fake clock has not moved since the upload, so the panel reads the time sent.
+    await r.master.download(COMMAND_TIME.cid, 0, timePayload(9, 7, 5));
+    expect(r.of('command-update').at(-1)).toMatchObject({ id: 't1', phase: 'confirmed' });
+    expect(r.core.currentState.settings.wallTime).toBe('09:07:05');
+    await r.core.close('test');
+  });
+
   it('applies the timing and sequence options it was opened with', async () => {
     // These come from the editor, and used to be read there and then dropped
     // on the way to the slave, so a shorter command timeout changed nothing.
@@ -252,6 +293,20 @@ describe('WorkerCore in active mode', () => {
     expect(planned.detail).toContain('1 buffer(s)');
     r.advance(1100);
     expect(r.of('command-update').at(-1)).toMatchObject({ id: 'c', phase: 'failed' });
+    await r.core.close('test');
+  });
+
+  it('withdraws a planned command the node cancels by id, and no other', async () => {
+    const r = await rig('active');
+    await r.clearGuard();
+    await r.master.pushSettings();
+    await r.core.handle({ type: 'command', id: 'c', input: { heatingMode: 'eco' } });
+    expect(r.of('command-update').at(-1)).toMatchObject({ id: 'c', phase: 'planned' });
+    await r.core.handle({ type: 'cancel', id: 'other' });
+    expect(r.of('command-update').at(-1)).toMatchObject({ id: 'c', phase: 'planned' });
+    await r.core.handle({ type: 'cancel', id: 'c' });
+    expect(r.of('command-update').at(-1)).toMatchObject({ id: 'c', phase: 'cancelled' });
+    expect(toHex((await r.master.poll18())!)).toMatch(new RegExp(`^${hexOf(DATA_PENDING_IDLE)}`));
     await r.core.close('test');
   });
 

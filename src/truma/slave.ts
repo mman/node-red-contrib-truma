@@ -22,14 +22,20 @@ import type { LinFrame } from '../lin/framer.js';
 import type { TrumaEvent } from './decoder.js';
 import { TRUMA_NAD } from './decoder.js';
 import { nextCommandCounter } from './statusbuffer.js';
-import { COMMAND_STATUS } from './fields.js';
+import { COMMAND_STATUS, COMMAND_TIME } from './fields.js';
 import {
+  DEFAULT_TARGET_TEMP_AC,
+  DEFAULT_TARGET_TEMP_ROOM,
   acReportMatches,
+  clockMatches,
+  clockUpload,
+  describeClock,
   describeValues,
   planUploads,
   seedValues,
   uploadBuffer,
   validateCommand,
+  type ClockTime,
   type TrumaCommandInput,
   type UploadBuffer,
   type ValidatedCommand,
@@ -88,6 +94,12 @@ export type CommandPhase =
   | 'failed'
   | 'cancelled'
   /**
+   * Node-side only, like `rejected`: folded into a newer command that carries
+   * what this one asked for. Not terminal - the newer command's verdict is
+   * repeated under this id when it comes.
+   */
+  | 'merged'
+  /**
    * Refused by the node at its input - wrong mode, or no worker - so it
    * never reached this state machine. Terminal from the first moment, which
    * is what lets an adapter take its optimistic change back at once instead
@@ -135,6 +147,7 @@ export interface SlaveOptions {
   /** Retries of one buffer before the command fails. */
   maxRetries?: number;
   defaultTargetTempRoom?: number;
+  defaultTargetTempAc?: number;
   seedMaxAgeMs?: number;
   acSeedMaxAgeMs?: number;
   /** Keep heating and air conditioning mutually exclusive; see policy.ts. */
@@ -168,9 +181,16 @@ export interface SlaveStats {
   uploads: number;
 }
 
-interface InFlightCommand {
+/**
+ * What is being written: the appliance settings, confirmed by the next
+ * settings push or AC report, or the clock, confirmed by the next clock push.
+ * The upload and acknowledgement lifecycle is the same for both.
+ */
+type InFlightCommand = InFlightBase &
+  ({ kind: 'settings'; command: ValidatedCommand } | { kind: 'clock'; time: ClockTime });
+
+interface InFlightBase {
   id: string;
-  command: ValidatedCommand;
   uploads: UploadBuffer[];
   /** Index of the next buffer to upload. */
   next: number;
@@ -180,6 +200,8 @@ interface InFlightCommand {
   retries: number;
   phase: CommandPhase;
   plannedTMs: number;
+  /** When the frames of the buffer in flight were queued; set on each upload request. */
+  uploadQueuedTMs?: number;
   /** Set when the last buffer has gone out. */
   sentAllTMs?: number;
   /** Responses still queued for the buffer in flight; empty when none. */
@@ -207,6 +229,13 @@ export class TrumaSlave {
   private responses: PreparedResponse[] = [];
   private sentUnverified: { response: PreparedResponse; sentTMs: number }[] = [];
   private current?: InFlightCommand;
+  /**
+   * A command that arrived while a buffer's frames were queued for the CP
+   * Plus to poll. Installed in place of the current one as soon as that
+   * buffer is out, so that a request landing in those few hundred
+   * milliseconds is held rather than refused.
+   */
+  private next?: { cmd: InFlightCommand; effective: TrumaCommandInput; applied: string[] };
   private lastCounter: number | null = null;
   private lastPollTMs: number | null = null;
   private quietReported = false;
@@ -228,7 +257,8 @@ export class TrumaSlave {
       ackTimeoutMs: options.ackTimeoutMs ?? ACK_TIMEOUT_MS,
       busQuietMs: options.busQuietMs ?? BUS_QUIET_MS,
       maxRetries: options.maxRetries ?? MAX_RETRIES,
-      defaultTargetTempRoom: options.defaultTargetTempRoom ?? 18,
+      defaultTargetTempRoom: options.defaultTargetTempRoom ?? DEFAULT_TARGET_TEMP_ROOM,
+      defaultTargetTempAc: options.defaultTargetTempAc ?? DEFAULT_TARGET_TEMP_AC,
       seedMaxAgeMs: options.seedMaxAgeMs ?? 180_000,
       acSeedMaxAgeMs: options.acSeedMaxAgeMs ?? 10_000,
       exclusivity: options.exclusivity ?? true,
@@ -393,12 +423,22 @@ export class TrumaSlave {
             this.seed = { ...this.seed, status: e.buffer.payload, statusTMs: tMs };
             out.push({ kind: 'seed', statusTMs: tMs });
             out.push(...this.onSettingsPush(e.buffer.payload, tMs));
+          } else if (e.buffer.cid === COMMAND_TIME.cid) {
+            this.seed = {
+              ...this.seed,
+              status: this.seed?.status ?? new Uint8Array(0),
+              statusTMs: this.seed?.statusTMs ?? Number.NEGATIVE_INFINITY,
+              time: e.buffer.payload,
+              timeTMs: tMs,
+            };
+            out.push(...this.onClockPush(e.buffer.payload, tMs));
           }
           break;
 
         case 'ac':
           if (e.id !== LIN_ID.AC_STATUS) break;
           this.seed = {
+            ...this.seed,
             status: this.seed?.status ?? new Uint8Array(0),
             statusTMs: this.seed?.statusTMs ?? Number.NEGATIVE_INFINITY,
             ac: {
@@ -469,14 +509,34 @@ export class TrumaSlave {
     const checked = validateCommand(effective, seed, {
       tMs,
       defaultTargetTempRoom: this.options.defaultTargetTempRoom,
+      defaultTargetTempAc: this.options.defaultTargetTempAc,
       seedMaxAgeMs: this.options.seedMaxAgeMs,
       acSeedMaxAgeMs: this.options.acSeedMaxAgeMs,
     });
     if (!checked.ok) return checked;
     const notices: SlaveNotice[] = [];
+    const planned = this.plan(id, checked.command, tMs);
+    const plannedNotice = (prefix: string): CommandNotice => ({
+      ...this.setPhase(
+        planned,
+        'planned',
+        `${prefix}${planned.uploads.length} buffer(s) to upload: ${JSON.stringify(describeValues(checked.command.values))}` +
+          (applied.length > 0 ? `; also ${applied.join(', ')}` : ''),
+      ),
+      effective,
+      applied,
+    });
     if (this.current && !COMMAND_OVER.includes(this.current.phase)) {
       if (this.current.phase === 'uploading') {
-        return { ok: false, errors: ['a command is being uploaded; try again in a few seconds'] };
+        // A buffer's frames are queued for the CP Plus to poll; they go out
+        // as they are, and the newer command takes over the moment the
+        // buffer is complete. Held, not refused: whoever asked did not
+        // choose the moment.
+        if (this.next)
+          notices.push(this.setPhase(this.next.cmd, 'cancelled', 'replaced by a newer command'));
+        this.next = { cmd: planned, effective, applied };
+        notices.push(plannedNotice('held until the buffer in flight is out; '));
+        return { ok: true, notices };
       }
       // Every command ends in a terminal phase, or whoever is waiting on it
       // - the node's pending list, an adapter's optimistic value - waits for
@@ -493,10 +553,48 @@ export class TrumaSlave {
         ),
       );
     }
-    this.current = {
+    this.current = planned;
+    notices.push(plannedNotice(''));
+    return { ok: true, notices };
+  }
+
+  /**
+   * Ask for the CP Plus clock to be set. One buffer, built on the clock the
+   * panel last pushed; refused rather than queued while another command is in
+   * flight, because a clock sync chooses its own moment and a setpoint does not.
+   */
+  queueClock(
+    id: string,
+    time: ClockTime,
+    tMs: number,
+  ): { ok: true; notices: SlaveNotice[] } | { ok: false; errors: string[] } {
+    const seedTime = this.seed?.time;
+    const seedTMs = this.seed?.timeTMs ?? Number.NEGATIVE_INFINITY;
+    if (!seedTime) {
+      return {
+        ok: false,
+        errors: ['the CP Plus has not pushed its clock yet; it does so once a minute'],
+      };
+    }
+    if (tMs - seedTMs > this.options.seedMaxAgeMs) {
+      return {
+        ok: false,
+        errors: [
+          `the last clock push is ${Math.round((tMs - seedTMs) / 1000)}s old; waiting for a fresh one`,
+        ],
+      };
+    }
+    if (this.next || (this.current && !COMMAND_OVER.includes(this.current.phase))) {
+      return {
+        ok: false,
+        errors: ['a command is in flight; sync the clock when nothing is pending'],
+      };
+    }
+    const planned: InFlightCommand = {
+      kind: 'clock',
       id,
-      command: checked.command,
-      uploads: planUploads(checked.command, this.options.sequence),
+      time,
+      uploads: [clockUpload(seedTime, time)],
       next: 0,
       counters: [],
       acked: new Set(),
@@ -506,24 +604,30 @@ export class TrumaSlave {
       inFlight: 0,
       sawPushAfterSend: false,
     };
-    notices.push({
-      ...this.setPhase(
-        this.current,
-        'planned',
-        `${this.current.uploads.length} buffer(s) to upload: ${JSON.stringify(describeValues(checked.command.values))}` +
-          (applied.length > 0 ? `; also ${applied.join(', ')}` : ''),
-      ),
-      effective,
-      applied,
-    });
-    return { ok: true, notices };
+    this.current = planned;
+    return {
+      ok: true,
+      notices: [
+        this.setPhase(planned, 'planned', `1 buffer to upload: clock ${describeClock(time)}`),
+      ],
+    };
   }
 
-  /** Withdraw a planned command. One already uploading runs to its end. */
-  cancel(tMs: number): SlaveNotice[] {
-    const c = this.current;
-    if (!c || c.phase !== 'planned') return [];
+  /**
+   * Withdraw the named command, if it has not gone out: one still waiting to
+   * be asked for, or held behind an upload. One whose bytes are on their way,
+   * or out, runs to its own end; cancelling it would only lose its verdict.
+   */
+  cancel(id: string, tMs: number): SlaveNotice[] {
     void tMs;
+    const held = this.next;
+    if (held && held.cmd.id === id) {
+      this.next = undefined;
+      return [this.setPhase(held.cmd, 'cancelled', 'cancelled before the CP Plus asked for it')];
+    }
+    const c = this.current;
+    if (!c || c.id !== id || (c.phase !== 'planned' && c.phase !== 'stalled')) return [];
+    this.current = undefined;
     return [this.setPhase(c, 'cancelled', 'cancelled before the CP Plus asked for it')];
   }
 
@@ -552,9 +656,37 @@ export class TrumaSlave {
       out.push({ kind: 'bus-quiet', sinceTMs: this.lastPollTMs });
     }
 
+    // A command held behind an upload has a clock of its own: it was asked
+    // for at a moment, and is over at the same age as any other, whatever
+    // the buffer in front of it is doing.
+    const held = this.next;
+    if (held && tMs - held.cmd.plannedTMs > this.options.commandTimeoutMs) {
+      this.next = undefined;
+      out.push(
+        this.setPhase(held.cmd, 'cancelled', 'held too long behind an upload that never finished'),
+      );
+    }
+
     if (!c) return out;
     const age = tMs - c.plannedTMs;
-    if (c.phase === 'planned' || c.phase === 'stalled') {
+    if (c.phase === 'uploading') {
+      // The CP Plus polls 0x3D every few tens of milliseconds while a buffer
+      // crosses; this long without draining the frames, it has stopped
+      // mid-transfer. The frames are withdrawn and the buffer retried as
+      // for a stale frame, so the command ends in its own time instead of
+      // resuming whenever polling comes back - by which time the node, and
+      // everyone behind it, has long given it up.
+      if (
+        c.uploadQueuedTMs !== undefined &&
+        tMs - c.uploadQueuedTMs > this.options.uploadRequestTimeoutMs
+      ) {
+        const kept = this.responses.filter((r) => !r.tag.startsWith('upload'));
+        this.stats.staleDropped += this.responses.length - kept.length;
+        this.responses = kept;
+        this.abortUpload('the CP Plus stopped polling mid-buffer', tMs);
+        out.push(...this.takeDeferred());
+      }
+    } else if (c.phase === 'planned' || c.phase === 'stalled') {
       if (age > this.options.commandTimeoutMs) {
         out.push(this.setPhase(c, 'failed', 'the CP Plus never asked for the upload'));
         this.current = undefined;
@@ -571,12 +703,15 @@ export class TrumaSlave {
         // Every upload was acknowledged and the CP Plus has since reported
         // its settings without ever showing ours: it declined them. Anything
         // less certain is reported as unconfirmed, not as a rejection.
+        const clock = c.kind === 'clock';
         if (allAcked && c.sawPushAfterSend) {
           out.push(
             this.setPhase(
               c,
               'rejected-by-panel',
-              'every upload was acknowledged, but the CP Plus reports different values from those sent',
+              clock
+                ? 'every upload was acknowledged, but the CP Plus reports a different time from the one sent'
+                : 'every upload was acknowledged, but the CP Plus reports different values from those sent',
             ),
           );
         } else {
@@ -585,7 +720,9 @@ export class TrumaSlave {
               c,
               'unconfirmed',
               allAcked
-                ? 'acknowledged, but no settings push confirmed the values'
+                ? clock
+                  ? 'acknowledged, but no clock push confirmed the time'
+                  : 'acknowledged, but no settings push confirmed the values'
                 : `only ${c.acked.size} of ${c.counters.length} uploads were acknowledged`,
             ),
           );
@@ -604,27 +741,64 @@ export class TrumaSlave {
   /** Something in the caller's world (a guard trip) ends the command in flight. */
   abort(reason: string): SlaveNotice[] {
     const c = this.current;
+    const held = this.next;
     this.responses = this.responses.filter((r) => !r.tag.startsWith('upload'));
-    if (!c) return [];
     this.current = undefined;
-    return [this.setPhase(c, 'failed', reason)];
+    this.next = undefined;
+    const out: SlaveNotice[] = [];
+    if (c) out.push(this.setPhase(c, 'failed', reason));
+    if (held) out.push(this.setPhase(held.cmd, 'failed', reason));
+    return out;
   }
 
   snapshot(): {
     seed: { statusTMs: number; acTMs?: number } | undefined;
     queued: string[];
     command: InFlightCommand | undefined;
+    /** The id of a command held behind the buffer in flight, if any. */
+    next: string | undefined;
     commandCounter: number | null;
   } {
     return {
       seed: this.seed && { statusTMs: this.seed.statusTMs, acTMs: this.seed.acTMs },
       queued: this.responses.map((r) => r.tag),
       command: this.current && { ...this.current, acked: new Set(this.current.acked) },
+      next: this.next?.cmd.id,
       commandCounter: this.lastCounter,
     };
   }
 
   // ---- internals -----------------------------------------------------------
+
+  private plan(id: string, command: ValidatedCommand, tMs: number): InFlightCommand {
+    return {
+      kind: 'settings',
+      id,
+      command,
+      uploads: planUploads(command, this.options.sequence),
+      next: 0,
+      counters: [],
+      acked: new Set(),
+      retries: 0,
+      phase: 'planned',
+      plannedTMs: tMs,
+      inFlight: 0,
+      sawPushAfterSend: false,
+    };
+  }
+
+  /**
+   * The held command takes the place of the current one, which ends. Called
+   * from the header path, which has nobody to hand notices to, so they are
+   * deferred; the held command's own `planned` was reported when it arrived.
+   */
+  private installNext(detail: string): void {
+    const held = this.next;
+    if (!held) return;
+    this.next = undefined;
+    if (this.current) this.deferred.push(this.setPhase(this.current, 'cancelled', detail));
+    this.current = held.cmd;
+  }
 
   private seedIfUsable(): WriteSeed | undefined {
     if (!this.seed || this.seed.status.length === 0) return undefined;
@@ -678,6 +852,7 @@ export class TrumaSlave {
       ),
     );
     c.inFlight = frames.length;
+    c.uploadQueuedTMs = tMs;
     this.stats.uploads += 1;
     return [
       this.setPhase(
@@ -698,6 +873,12 @@ export class TrumaSlave {
   private bufferSent(tMs: number): void {
     const c = this.current!;
     c.next += 1;
+    if (this.next) {
+      this.installNext(
+        `replaced by a newer command after buffer ${c.next} of ${c.uploads.length} had gone out`,
+      );
+      return;
+    }
     if (c.next < c.uploads.length) {
       c.phase = 'planned';
       return;
@@ -725,11 +906,16 @@ export class TrumaSlave {
       this.deferred.push(
         this.setPhase(c, 'failed', `gave up after ${this.options.maxRetries} retries: ${reason}`),
       );
+      // A command held behind it is unaffected by the failure: it goes next.
+      if (this.next) this.current = this.next.cmd;
+      this.next = undefined;
       return;
     }
     this.deferred.push(
       this.setPhase(c, 'planned', `retry ${c.retries} of ${this.options.maxRetries}: ${reason}`),
     );
+    // Nothing is in flight now, so a held command need not wait for the retry.
+    this.installNext('replaced by a newer command while its upload was being retried');
   }
 
   private onAck(counter: number, tMs: number): SlaveNotice[] {
@@ -758,9 +944,15 @@ export class TrumaSlave {
     return [];
   }
 
-  /** Whether the settings the CP Plus last pushed already carry what the command sent. */
+  /**
+   * Whether the settings the CP Plus last pushed already carry what the
+   * command sent. Never for the clock: the push in hand is from before the
+   * write, and a panel that happened to read near the time sent would pass
+   * whether it took the write or not. The clock push comes once a minute,
+   * well inside the acknowledgement window, so there is one to wait for.
+   */
   private seedMatchesCommand(c: InFlightCommand): boolean {
-    if (!this.seed) return false;
+    if (!this.seed || c.kind === 'clock') return false;
     const ours = settingsUploadOf(c);
     if (ours) return sameBytes(this.seed.status.subarray(0, ours.length), ours);
     const ac = this.seed.ac;
@@ -777,7 +969,7 @@ export class TrumaSlave {
   private onSettingsPush(payload: Uint8Array, tMs: number): SlaveNotice[] {
     void tMs;
     const c = this.current;
-    if (!c) return [];
+    if (!c || c.kind !== 'settings') return [];
     if (c.phase !== 'awaiting-ack' && c.phase !== 'acked') return [];
     const ours = settingsUploadOf(c);
     if (!ours) return [];
@@ -789,11 +981,27 @@ export class TrumaSlave {
     return [];
   }
 
+  /**
+   * The clock push after a clock write; the same verdict as onSettingsPush,
+   * judged against the time sent plus the time since the upload went out.
+   */
+  private onClockPush(payload: Uint8Array, tMs: number): SlaveNotice[] {
+    const c = this.current;
+    if (!c || c.kind !== 'clock') return [];
+    if (c.phase !== 'awaiting-ack' && c.phase !== 'acked') return [];
+    if (clockMatches(c.time, payload, tMs - (c.sentAllTMs ?? tMs))) {
+      this.current = undefined;
+      return [this.setPhase(c, 'confirmed', 'the CP Plus now reports the time that was sent')];
+    }
+    c.sawPushAfterSend = true;
+    return [];
+  }
+
   /** Frame 0x17 after an AC-only command either shows it or does not; see onSettingsPush. */
   private onAcReport(mode: number, fan: number, target: number | null, tMs: number): SlaveNotice[] {
     void tMs;
     const c = this.current;
-    if (!c || settingsUploadOf(c)) return [];
+    if (!c || c.kind !== 'settings' || settingsUploadOf(c)) return [];
     if (c.phase !== 'awaiting-ack' && c.phase !== 'acked') return [];
     if (acReportMatches(c.command.values, { mode, fanSpeed: fan, targetTemp: target })) {
       this.current = undefined;

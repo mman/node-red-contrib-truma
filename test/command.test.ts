@@ -4,7 +4,10 @@ import { replay } from '../src/replay.js';
 import { LIN_ID } from '../src/lin/pid.js';
 import {
   AC_FAN_AUTO,
+  CLOCK_CONFIRM_TOLERANCE_MS,
   DEFAULT_TARGET_TEMP_ROOM,
+  clockMatches,
+  clockUpload,
   describeValues,
   planUploads,
   seedValues,
@@ -14,9 +17,10 @@ import {
   type WriteSeed,
 } from '../src/truma/command.js';
 import { uploadFrames } from '../src/truma/slave-duties.js';
-import { COMMAND_AC, COMMAND_ENERGY, COMMAND_STATUS } from '../src/truma/fields.js';
+import { COMMAND_AC, COMMAND_ENERGY, COMMAND_STATUS, COMMAND_TIME } from '../src/truma/fields.js';
 import { TRUMA_NAD } from '../src/truma/decoder.js';
 import { fixture, hex, toHex } from './helpers.js';
+import { timePayload } from './session.js';
 
 /**
  * The seed a real command was merged into, and what the real box uploaded,
@@ -63,6 +67,46 @@ function plan(input: TrumaCommandInput, seed: WriteSeed | undefined, tMs?: numbe
   if (!checked.ok) throw new Error(checked.errors.join('; '));
   return planUploads(checked.command).map((u) => ({ cid: u.cid, payload: toHex(u.payload) }));
 }
+
+describe('a clock write', () => {
+  const sent = { hours: 9, minutes: 7, seconds: 5 };
+
+  it('is the last clock push with the time of day replaced, under cid 0x14', () => {
+    const seed = timePayload(14, 5, 30);
+    const u = clockUpload(seed, sent);
+    expect(u.cid).toBe(COMMAND_TIME.cidWrite);
+    expect(u.payload).toHaveLength(COMMAND_TIME.writeLen);
+    expect(toHex(u.payload)).toBe(`09 07 05 ${toHex(seed.subarray(3))}`);
+    // A copy: the seed still reads what the panel pushed.
+    expect(toHex(seed.subarray(0, 3))).toBe('0e 05 1e');
+    // And it frames like every other upload.
+    expect(uploadFrames(uploadBuffer(u, 1))).toHaveLength(7);
+  });
+
+  it('is confirmed by a push reading the time sent plus the time since, to ten seconds', () => {
+    expect(CLOCK_CONFIRM_TOLERANCE_MS).toBe(10_000);
+    // Straight after the upload the panel reads what was sent.
+    expect(clockMatches(sent, timePayload(9, 7, 5), 0)).toBe(true);
+    expect(clockMatches(sent, timePayload(9, 7, 15), 0)).toBe(true);
+    expect(clockMatches(sent, timePayload(9, 7, 16), 0)).toBe(false);
+    // Forty seconds on, the panel's clock has run forty seconds.
+    expect(clockMatches(sent, timePayload(9, 7, 45), 40_000)).toBe(true);
+    expect(clockMatches(sent, timePayload(9, 7, 5), 40_000)).toBe(false);
+    // A panel that kept its own, fast, clock is caught even when it is close.
+    expect(clockMatches(sent, timePayload(9, 7, 50), 30_000)).toBe(false);
+    expect(clockMatches(sent, timePayload(9, 6, 55), 0)).toBe(true);
+    expect(clockMatches(sent, timePayload(9, 6, 54), 0)).toBe(false);
+    expect(clockMatches(sent, timePayload(14, 5, 30), 0)).toBe(false);
+    // Across midnight in either direction.
+    expect(
+      clockMatches({ hours: 23, minutes: 59, seconds: 55 }, timePayload(0, 0, 5), 10_000),
+    ).toBe(true);
+    expect(clockMatches({ hours: 0, minutes: 0, seconds: 2 }, timePayload(23, 59, 58), 0)).toBe(
+      true,
+    );
+    expect(clockMatches(sent, new Uint8Array(2), 0)).toBe(false);
+  });
+});
 
 describe('a heating command reproduces the real box’s uploads byte for byte', () => {
   it('eco, 19 °C, water 40 - the first SMS command', () => {
@@ -205,6 +249,18 @@ describe('validateCommand', () => {
     const r = validateCommand(input, s === NO_SEED ? undefined : s, { tMs });
     return r.ok ? [] : r.errors;
   };
+
+  it('gives a cool, hot or auto switch-on from off the default setpoint, never 0 °C', () => {
+    // The seed's AC is off, so it carries no setpoint to keep.
+    expect(ok({ ac: { mode: 'cool' } })).toMatchObject({ acMode: 'cool', acTargetTemp: 25 });
+    expect(ok({ ac: { mode: 'auto' } })).toMatchObject({ acMode: 'auto', acTargetTemp: 25 });
+    expect(ok({ ac: { mode: 'hot', targetTemp: 21 } })).toMatchObject({ acTargetTemp: 21 });
+    // Vent and off carry none, whatever the default.
+    expect(ok({ ac: { mode: 'vent' } })).toMatchObject({ acMode: 'vent', acTargetTemp: null });
+    expect(ok({ ac: { mode: 'off' } })).toMatchObject({ acTargetTemp: null });
+    const r = validateCommand({ ac: { mode: 'cool' } }, seed, { defaultTargetTempAc: 19 });
+    expect(r.ok && describeValues(r.command.values)).toMatchObject({ acTargetTemp: 19 });
+  });
 
   it('refuses to write without a settings buffer to merge into', () => {
     expect(errorsOf({ heatingMode: 'eco' }, NO_SEED)).toEqual([
