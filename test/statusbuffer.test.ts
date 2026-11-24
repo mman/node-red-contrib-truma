@@ -174,7 +174,15 @@ describe('field layouts', () => {
   });
 
   /** Every byte of a form claimed by exactly one field or mirror. */
-  const tiles = (fields: readonly { name: string; offset: number; type: FieldType; mirrors?: readonly number[] }[], length: number) => {
+  const tiles = (
+    fields: readonly {
+      name: string;
+      offset: number;
+      type: FieldType;
+      mirrors?: readonly number[];
+    }[],
+    length: number,
+  ) => {
     const covered = new Array<string | undefined>(length).fill(undefined);
     for (const field of fields) {
       for (const offset of [field.offset, ...(field.mirrors ?? [])]) {

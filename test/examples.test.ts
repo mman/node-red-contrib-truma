@@ -13,6 +13,7 @@ import {
   stepLegend,
   type VictronRole,
 } from '../src/adapters/victron.js';
+import { parseInput } from '../src/index.js';
 
 const EXAMPLES = join(__dirname, '..', 'examples');
 const README = readFileSync(join(__dirname, '..', 'README.md'), 'utf8');
@@ -62,6 +63,22 @@ describe('the example flows', () => {
         const tabs = new Set(nodes.filter((n) => n.type === 'tab').map((n) => n.id));
         for (const n of nodes.filter((n) => n.type !== 'tab'))
           expect(tabs.has(String(n.z)), n.id).toBe(true);
+      });
+
+      it('injects only payloads the truma node accepts', () => {
+        // A timestamp, the inject node's default, is refused as a number.
+        const truma = new Set(nodes.filter((n) => n.type === 'truma-inetbox').map((n) => n.id));
+        for (const n of nodes.filter((n) => n.type === 'inject')) {
+          if (!(n.wires ?? []).some((port) => port.some((t) => truma.has(t)))) continue;
+          const payload =
+            n.payloadType === 'json'
+              ? (JSON.parse(String(n.payload)) as unknown)
+              : n.payloadType === 'str'
+                ? String(n.payload)
+                : undefined;
+          expect(payload, `${n.id} sends a ${String(n.payloadType)}`).toBeDefined();
+          expect(parseInput(payload).kind, n.id).not.toBe('invalid');
+        }
       });
     });
   }

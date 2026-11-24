@@ -98,8 +98,8 @@
     "crontab": "",
     "once": false,
     "topic": "",
-    "payload": "",
-    "payloadType": "date",
+    "payload": "get",
+    "payloadType": "str",
     "x": 180,
     "y": 80,
     "wires": [["truma-node"]]
