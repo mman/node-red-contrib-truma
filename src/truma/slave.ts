@@ -94,12 +94,6 @@ export type CommandPhase =
   | 'failed'
   | 'cancelled'
   /**
-   * Node-side only, like `rejected`: folded into a newer command that carries
-   * what this one asked for. Not terminal - the newer command's verdict is
-   * repeated under this id when it comes.
-   */
-  | 'merged'
-  /**
    * Refused by the node at its input - wrong mode, or no worker - so it
    * never reached this state machine. Terminal from the first moment, which
    * is what lets an adapter take its optimistic change back at once instead
@@ -118,6 +112,8 @@ export type SlaveNotice =
       effective?: TrumaCommandInput;
       /** On `planned`: what the policy added, in words. */
       applied?: string[];
+      /** On `cancelled` or `failed`: the newer command that took this one's place, if one did. */
+      replacedBy?: string;
     }
   | { kind: 'echo-ok'; tag: string; latencyMs: number; fromHeaderMs: number | null }
   | { kind: 'echo-mismatch'; tag: string; sent: Uint8Array; received: Uint8Array }
@@ -533,7 +529,9 @@ export class TrumaSlave {
         // buffer is complete. Held, not refused: whoever asked did not
         // choose the moment.
         if (this.next)
-          notices.push(this.setPhase(this.next.cmd, 'cancelled', 'replaced by a newer command'));
+          notices.push(
+            this.setPhase(this.next.cmd, 'cancelled', 'replaced by a newer command', planned.id),
+          );
         this.next = { cmd: planned, effective, applied };
         notices.push(plannedNotice('held until the buffer in flight is out; '));
         return { ok: true, notices };
@@ -550,6 +548,7 @@ export class TrumaSlave {
           this.current.phase === 'planned'
             ? 'replaced by a newer command'
             : 'superseded by a newer command while awaiting confirmation',
+          planned.id,
         ),
       );
     }
@@ -796,7 +795,8 @@ export class TrumaSlave {
     const held = this.next;
     if (!held) return;
     this.next = undefined;
-    if (this.current) this.deferred.push(this.setPhase(this.current, 'cancelled', detail));
+    if (this.current)
+      this.deferred.push(this.setPhase(this.current, 'cancelled', detail, held.cmd.id));
     this.current = held.cmd;
   }
 
@@ -903,10 +903,16 @@ export class TrumaSlave {
     void tMs;
     if (c.retries > this.options.maxRetries) {
       this.current = undefined;
+      // A command held behind it is unaffected by the failure: it goes next,
+      // and carries what this one asked for, since it was laid over it.
       this.deferred.push(
-        this.setPhase(c, 'failed', `gave up after ${this.options.maxRetries} retries: ${reason}`),
+        this.setPhase(
+          c,
+          'failed',
+          `gave up after ${this.options.maxRetries} retries: ${reason}`,
+          this.next?.cmd.id,
+        ),
       );
-      // A command held behind it is unaffected by the failure: it goes next.
       if (this.next) this.current = this.next.cmd;
       this.next = undefined;
       return;
@@ -1013,9 +1019,21 @@ export class TrumaSlave {
     return [];
   }
 
-  private setPhase(c: InFlightCommand, phase: CommandPhase, detail: string): CommandNotice {
+  private setPhase(
+    c: InFlightCommand,
+    phase: CommandPhase,
+    detail: string,
+    replacedBy?: string,
+  ): CommandNotice {
     c.phase = phase;
-    return { kind: 'command', id: c.id, phase, detail, counters: [...c.counters] };
+    return {
+      kind: 'command',
+      id: c.id,
+      phase,
+      detail,
+      counters: [...c.counters],
+      ...(replacedBy !== undefined ? { replacedBy } : {}),
+    };
   }
 }
 

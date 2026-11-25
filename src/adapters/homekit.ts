@@ -80,15 +80,19 @@ export const PARENT_FOR_ROLE: Readonly<Partial<Record<HomekitRole, HomekitRole>>
 
 /**
  * The "Characteristic Properties" JSON for each role's service node. This is
- * what makes the Home app offer only Off and Heat on the Combi, only Off and
+ * what makes the Home app offer Off and Heat on the Combi, Off and
  * Cool on the Aventa, a 5-30 °C dial rather than HomeKit's 10-38, and three
  * stops for the water. Keys with an object also add that optional
  * characteristic to the service; the air conditioner gets only the cooling
  * threshold, so there is one setpoint for Siri to land on.
  */
 export const CHARACTERISTIC_PROPERTIES: Readonly<Record<HomekitRole, Record<string, unknown>>> = {
+  // Auto is on the pickers for Siri's sake, not the Home app's: "turn on the
+  // heating" writes Auto, whatever the picker offers, and a value the service
+  // does not accept comes back to Siri as "not responding". It is read as
+  // Heat, and the state reports Heat, so the picker never rests on it.
   'room-thermostat': {
-    TargetHeatingCoolingState: { validValues: [0, 1] },
+    TargetHeatingCoolingState: { validValues: [0, 1, 3] },
     CurrentHeatingCoolingState: { validValues: [0, 1] },
     TargetTemperature: { minValue: 5, maxValue: 30, minStep: 1 },
   },
@@ -98,14 +102,14 @@ export const CHARACTERISTIC_PROPERTIES: Readonly<Record<HomekitRole, Record<stri
     RotationSpeed: { minValue: 0, maxValue: 100, minStep: 1 },
   },
   'water-thermostat': {
-    TargetHeatingCoolingState: { validValues: [0, 1] },
+    TargetHeatingCoolingState: { validValues: [0, 1, 3] },
     CurrentHeatingCoolingState: { validValues: [0, 1] },
     TargetTemperature: { minValue: 40, maxValue: 60, minStep: 10 },
   },
-  // Off or cool on the picker; "current" keeps heat, so a hot or auto run
-  // set at the panel is reported for what it is.
+  // Off or cool on the picker, plus Auto for Siri's "turn on"; "current"
+  // keeps heat, so a hot or auto run set at the panel is reported for what it is.
   'ac-thermostat': {
-    TargetHeatingCoolingState: { validValues: [0, 2] },
+    TargetHeatingCoolingState: { validValues: [0, 2, 3] },
     TargetTemperature: { minValue: 16, maxValue: 30, minStep: 1 },
   },
   'ac-fan': {
@@ -120,6 +124,8 @@ export const CHARACTERISTIC_PROPERTIES: Readonly<Record<HomekitRole, Record<stri
 const THERMOSTAT_OFF = 0;
 const THERMOSTAT_HEAT = 1;
 const THERMOSTAT_COOL = 2;
+/** What Siri writes for "turn on" a thermostat; read as the thermostat's own "on". */
+const THERMOSTAT_AUTO = 3;
 const INACTIVE = 0;
 const ACTIVE = 1;
 
@@ -324,7 +330,7 @@ export function fromCharacteristics(
       if (targetTemp !== null) m.roomTarget = Math.round(targetTemp);
       if (targetState === THERMOSTAT_OFF) return { intent: { heating: { on: false } }, memory: m };
       const chosen = targetTemp !== null ? { target: Math.round(targetTemp) } : {};
-      if (targetState === THERMOSTAT_HEAT) {
+      if (targetState === THERMOSTAT_HEAT || targetState === THERMOSTAT_AUTO) {
         return { intent: { heating: { on: true, ...chosen } }, memory: m };
       }
       if (targetTemp !== null) {
@@ -354,7 +360,7 @@ export function fromCharacteristics(
     case 'water-thermostat': {
       if (targetTemp !== null) m.waterOnMode = waterLevelFromDial(targetTemp);
       if (targetState === THERMOSTAT_OFF) return { intent: { water: { mode: 'off' } }, memory: m };
-      if (targetState === THERMOSTAT_HEAT) {
+      if (targetState === THERMOSTAT_HEAT || targetState === THERMOSTAT_AUTO) {
         return { intent: { water: { mode: m.waterOnMode } }, memory: m };
       }
       // The dial is the level, on or off: a stop chosen while off is the
@@ -364,8 +370,8 @@ export function fromCharacteristics(
     }
 
     case 'ac-thermostat': {
-      // Off, or on: cool from off, and a change while the unit runs keeps
-      // the mode it is in, even hot or auto from the panel. The fan and the
+      // Off, or on - Cool, or Siri's Auto: cool from off, and a change while
+      // the unit runs keeps the mode it is in, even hot or auto from the panel. The fan and the
       // setpoint are the truma node's to fill, unless this message chose
       // one. A temperature on a unit that is off switches it on, as on the
       // other thermostats.

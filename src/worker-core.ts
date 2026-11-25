@@ -350,6 +350,7 @@ export class WorkerCore {
             counters: n.counters,
             effective: n.effective,
             applied: n.applied,
+            replacedBy: n.replacedBy,
           });
           break;
         case 'echo-ok':

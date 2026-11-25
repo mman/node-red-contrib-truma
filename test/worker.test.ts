@@ -115,6 +115,6 @@ describe.skipIf(!existsSync(WORKER))('the worker process', () => {
   );
 
   it('matches the protocol version it was built with', () => {
-    expect(PROTOCOL_VERSION).toBe(3);
+    expect(PROTOCOL_VERSION).toBe(4);
   });
 });

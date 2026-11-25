@@ -318,7 +318,14 @@ export function covers(pending: Intent, local: Intent): boolean {
     for (const field of ['mode', 'target', 'fan'] as const) {
       const v = (l as Record<string, unknown>)[field];
       if (v === undefined || v === null) continue;
-      if ((p as Record<string, unknown>)[field] !== v) return false;
+      const pv = (p as Record<string, unknown>)[field];
+      // A boost the node sends as high (see desired.ts, `boostAllowed`) is
+      // carried by the high. Taken as a rule, since a pending command does not
+      // say which it was: an unrelated older high also covers a boost then,
+      // and an adapter may show high for one state message before the boost
+      // it asked for is pending - rare, brief, and the better side to err on.
+      if (field === 'mode' && v === 'boost' && pv === 'high') continue;
+      if (pv !== v) return false;
     }
   }
   if (local.water?.mode !== undefined && pending.water?.mode !== local.water.mode) return false;

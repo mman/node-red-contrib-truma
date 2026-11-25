@@ -4,6 +4,29 @@ The working plan for the control phase, with its status. The design sections bel
 plan as approved on 2026-10-19; the status section is kept current so that work can resume
 from this file alone.
 
+## Status as of 2026-11-25
+
+**0.14.0 released and live.** Deployed to the Pi at 14:54 and tested by Martin from Siri and the
+Home app: heating on (eco 20, confirmed in 35 s, counters 2-5), AC on over it (the policy wrote
+heating off + AC cool 25 °C, the 0.13.0 default, confirmed in 14 s), AC off (4 s). No warnings,
+no adapter reverts. The release is the end of `merged` described under 2026-11-24, plus one
+finding from the day:
+
+**Siri "turn on Truma heating" said "not responding" - every time.** The Home app worked, so the
+bridge was fine; Node-RED saw nothing at all. With `DEBUG=HAP-NodeJS:*` in the EnvironmentFile
+the HAP log showed it: Siri writes `TargetHeatingCoolingState = 3` (Auto) for "turn on", whatever
+the picker offers, and the service, declared with `validValues: [0, 1]`, refused it with
+`INVALID_VALUE_IN_REQUEST` - which Siri reports as the accessory not responding. "Turn off"
+writes 0 and worked. Fix: Auto is now a valid value on all three thermostats (`[0,1,3]` for the
+room and the water, `[0,2,3]` for the AC) and `fromCharacteristics` reads it as the thermostat's
+own "on"; the state keeps reporting Heat or Cool, so the picker never rests on Auto, and choosing
+it in the Home app is just another way of switching on. The cost is a third entry on each
+picker. Changed in `CHARACTERISTIC_PROPERTIES`, the example, the README table, and - since the
+properties live on the HomeKit service nodes - in the live `flows.json` on the Pi (three nodes,
+Node-RED stopped, backup `flows.json.bak-20261125-153858`). Verified: "turn on Truma heating"
+over Siri confirmed on the panel at 16:16. The old "turn on the heating fan" phrasing is no
+longer needed. HAP debug was removed again at 16:20.
+
 ## Status as of 2026-11-24
 
 **Desired state, the clock, and a review.** The one-desired-state merge (`truma/desired.ts`),
@@ -18,13 +41,56 @@ verdicts repeated for what it carried; carried origins re-judged when their carr
 `failed` with a seated successor treated as `merged`; a `remember` no longer escalated into a
 command while the worker is down.
 
-**Deferred, for the next release:** `startCommand` commits the merge bookkeeping (`absorbedInto`,
-moving the base's `absorbed` list, cancelling what the merge drops) _before_ the worker has
-accepted the command. A worker refusal - exclusivity, a stale seed, no AC frame - therefore ends
-the absorbed origins `failed` while the base they actually ride on goes on to confirm. The fix is
-to commit on the worker's `planned` and roll back on an immediate `failed`, which restructures
-`startCommand`; the trigger needs a refusal with a command already pending, and the consequence
-is a wrong verdict, not a wrong write.
+**The tenth finding, and the end of `merged` (in the working tree, for 0.14.0).** `startCommand`
+committed the merge bookkeeping (`absorbedInto`, moving the base's `absorbed` list, cancelling
+what the merge drops) _before_ the worker had accepted the command. A worker refusal -
+exclusivity, a stale seed, no AC frame - therefore ended the absorbed origins `failed`, or
+`cancelled`, while the base they actually ride on went on to confirm. Three fixes and three
+adversarial review rounds followed in one afternoon: staging the bookkeeping and rolling it back
+(three ways to go stale), then deciding the carrier when the worker ends a command by walking
+the node's own list (two regressions, then three more cases where inferring "who replaced whom"
+from list order is wrong - out-of-order endings from the slave's deferred notices, a refused
+command as carrier, a guard-trip failure read as a replacement - plus a worker crash stranding
+passengers). The reviewer's remedy was a `replacedBy` field from the slave. Martin's question
+was better: who reads these verdicts? Nobody. `src/adapters/core.ts` follows the state and
+`control.pending`, drops its own optimistic value once `pending` covers it, and reverts only on
+a terminal `ok: false` for its own latest request; Martin's flows read no phases. The `merged`
+chain served output 3 for a hypothetical flow and the log. So it is gone: a replaced request ends
+`cancelled` in the worker's own words, terminal, and nothing is carried over - no `merged`
+phase, no `mergedInto`, no `absorbed`, no carrier to pick, no map order to trust. The slave does
+say which command took the older one's place - `replacedBy` on the notice, at the four places it
+replaces one (protocol version 4) - and the verdict carries it, as information for a flow and so
+an adapter can tell "superseded" from "failed". A fourth review of the removal found two
+regressions, fixed: a worker loss failed the pending commands but never emitted the state, so
+`control.pending` kept projecting a dead command; and a replaced _boost_ request reverted the
+adapter's tile, because the node sends boost as high and `covers(high, boost)` was false (it is
+true now - the high is as far as the node ever takes a boost). With them: every node-side ending
+goes through one `endPendingHere` (pending list, status, log, verdict, optional withdrawal),
+with the state emitted in the same breath; the worker's terminal updates emit the state at
+once too; a redeploy fails what is pending (`node.on('close')`); a late worker word on a command
+already ended here is logged, not re-reported; `startCommand` sends before it emits and turns a
+throwing `send` into a `rejected`; the in-process `LocalWorkerClient` handles messages on a
+microtask, as the forked worker's IPC would, so tests see a deployment's ordering.
+A fifth review found nothing a user of the live flow would hit and started contradicting the
+fourth on the finer points, which is where reviewing stopped. Taken from it: a worker loss or
+redeploy ends a command past `planned` as `unconfirmed`, not `failed` - its buffers may be up
+and accepted; the state precedes the verdict wherever the last pending command ends, and a
+command ended for a newer one no longer re-emits the unchanged state; one `settle` step for
+every ending; a `liveClient()` guard on the three input paths instead of try/catch; and the
+`superseded` branch in the adapter core went again, since in the order the node guarantees it
+never ran and in the reorder it was written for it compared against a stale pending. `replacedBy`
+stays on the output 3 verdict as information; a `failed` with `replacedBy` (retries exhausted,
+held command seated) is documented and names its successor in the warning. The desired-state merge itself (one intent laid over the
+pending one, `control.pending` showing the whole) is unchanged. Net: ~80 lines fewer than 0.13.0
+in `src/index.ts`; `test/node.test.ts` has a worker client that holds messages in order the way
+the forked worker's IPC can, a port-corruption guard trip, and a port loss under a pending command.
+
+**Known and left as design:** the merge base is the newest request whether or not the worker has
+taken it yet, so a request about to be refused for a missing AC frame can pass its AC section to
+the next request and get that one refused too - a lost write, not only a wrong verdict, and
+pre-existing since 0.12.0. The real fix is for the node to hold one unanswered command and re-merge
+queued requests when the worker answers; that changes how bursts are collapsed, and is for its own
+release.
 
 **The clock write, seen on the panel 2026-11-24:** sent `12:44:35` to a panel reading 13:45; it
 pushed the clock back 4 s later reading `12:44:35` with `clock_source` flipped to `inetbox` by
@@ -96,8 +162,8 @@ refuses to record when something already holds the port.
 | 11. Intent vocabulary, policy, control view  | done, `src/truma/intent.ts`, `policy.ts`, `control.ts`; verified on the real bus 2026-10-21                           |
 | 12. HomeKit adapter                          | done, `src/adapters/homekit.ts`, `src/homekit-node.ts`, `examples/homekit.json`                                       |
 | 13. Victron adapter                          | done, `src/adapters/victron.ts`, `src/victron-node.ts`, `examples/victron.json`                                       |
-| 14. P3 Node-RED integration on the Pi        | **in progress** since 2026-10-22: installed, first deploy crashed (see below), fixed; adapters not yet imported       |
-| 15. P4 soak                                  | not started (after P3)                                                                                                |
+| 14. P3 Node-RED integration on the Pi        | done - installed 2026-10-22 (first deploy crashed, see below, fixed); both adapters live on the Pi since, see "P4"    |
+| 15. P4 soak                                  | **ongoing** since 2026-10-22: the node is the permanent box; see "P4, as it stands" under "How to resume"             |
 
 Hardware results (2026-10-19): live shadow against the real box 3,357 answers compared, 0
 mismatched; guard passed with the box removed; poll-only 39/39 echoes; full duties 129/129;
@@ -171,41 +237,64 @@ fixed on the Pi that day, neither ours: Node-RED had been running on Node 20 and
 has Node 22, so `node-red-contrib-ble-scan`'s native module blocked every flow from starting until
 rebuilt; and Tailscale subnet routing was advertised with IP forwarding off.
 
-### How to resume
+### How to resume (kept current; last 2026-11-24)
 
 - Repo: `/Users/mman/Developer/mman/node-red-contrib-truma`, branch `main`; `git status -sb`
-  says what is pushed.
-  `npm ci && npm run lint && npm run typecheck && npm test && npm run build` - 875 tests.
-  Version 0.2.0; three nodes registered in `package.json` (`truma-inetbox`, `truma-homekit`,
-  `truma-victron`), the editor files copied from `src/*.html` by the build.
-- The Pi: `192.168.43.2`, `/dev/serial0`. The CLI build lives in `/home/mman/truma-emulate/`
-  (`dist/` rsynced from the repo, `node_modules` symlinked to `~/.node-red/node_modules` for
-  `serialport`). Redeploy with `rsync -az --delete dist/ 192.168.43.2:/home/mman/truma-emulate/dist/`.
-  Run from there: `node dist/cli.js emulate --mode active --i-removed-the-inetbox ...`. Always
-  wrap long runs in `timeout`: an orphaned reader holding the port looks exactly like a dead bus.
-- Martin's production Node-RED runs on the Pi as PID 708 and must not be touched without
-  asking. P3 means `npm install` of this package into `~/.node-red` and a restart.
-- The bus is currently without any iNet box between sessions. The CP Plus polls for one
-  indefinitely and takes it back without registration; no harm in leaving it.
+  says what is pushed. `npm ci && npm run lint && npm run typecheck && npm test && npm run build`
+  - 1,137 tests in 36 files. Released 0.13.0 on 2026-11-24, tagged `v0.13.0` (the first tag);
+    the working tree on top of it is 0.14.0 material. Three nodes in `package.json`
+    (`truma-inetbox`, `truma-homekit`, `truma-victron`), the editor files copied from `src/*.html`
+    by the build. A release is `npm version <v> --no-git-tag-version`, a status entry here, `npm
+pack`, one commit titled `Release <v>: …`, tag `v<v>`, push.
+- The Pi: `192.168.43.2`, `/dev/serial0`, Node-RED as the `nodered` systemd unit (`mman` may
+  `sudo systemctl restart nodered`), project `node-red-dashboard-ismove`. The package is
+  installed into `~/.node-red` from a tarball (`file:` dependency), not from npm. The deploy
+  recipe that works: `npm pack` here, `scp` the tarball to `/tmp` on the Pi, back the installed
+  package up with `cp -a` into `/tmp`, `rm -rf ~/.node-red/node_modules/node-red-contrib-truma`
+  (a same-version reinstall is otherwise not picked up), `npm install /tmp/<tgz>`, restart. The
+  guard re-runs on every restart and full deploy; it has passed every time.
+- The live flow: one `truma-inetbox` node on the Truma tab, mode `active`, confirmed, room
+  default 20 °C, persist off, outputs 1 and 3 fanned out to the HomeKit and Victron adapter tabs
+  through link nodes (wires cannot cross tabs), their requests linked back to the input. An
+  inject sends `{"clock":"now"}` once 60 s after start (no daily repeat yet). Nothing else in
+  the flows reads phases, `ok` or intents. Edit `flows.json` directly rather than importing
+  (import remaps ids and breaks the wiring), after a backup, with Node-RED stopped.
+- The CLI is still the tool for a bench measurement: `node dist/cli.js emulate --mode active
+--i-removed-the-inetbox ...`, always under `timeout`, and never while Node-RED holds the port
+  - two readers split the byte stream, and the result looks exactly like a dead bus (2026-11-03).
+- The bus has had no iNet box on it since 2026-10-19. The CP Plus polls for one indefinitely
+  and takes it back without registration; our node is the box.
 
-### Remaining, in order
+### P4, as it stands
 
-1. **P3** - install into Node-RED (ask first), restart, verify the node appears in passive mode,
-   then set mode `active` + confirmation in the editor. Check: redeploy twice (port re-acquired),
-   kill the worker (restarts), restart Node-RED with persistence on (state restored with age),
-   a command from a flow confirmed on output 3. Then import `examples/homekit.json` (set the
-   bridge, `17ca444f2390bfbd` here) and `examples/victron.json`, and walk the manual checklist:
-   Home app shows three thermostat-style tiles and three sensors; room Thermostat Heat 21 → panel
-   eco 21 and the AC tile goes Off; room fan to boost → panel boost; water Heat 40 → eco, Boost
-   switch → 200; AC Active + Cool 22 + 50 % → panel cool/low and the room Thermostat flips Off;
-   AC fan alone → vent; a bus pause → sensors inactive. Siri: "set the heating to 21 degrees",
-   "turn on the heating fan", "turn off the air conditioner", "what is the water temperature".
-   GX: the switch pane shows the heater's values, not stale ones, once Node-RED has heard the
-   bus; a toggle on the GX → panel; a GX restart writes nothing to the bus. Open points to settle
-   there: whether the Fan's 33/67/100 % reads well in Home, and whether `{"RotationSpeed":{...}}`
-   alone adds the slider or `true` is needed too.
-2. **P4** - run as the permanent box for days with "Capture to" on: 0 guard trips, 0 missed
-   `0x18`, every command confirmed, flat memory, stable loop delay.
+The soak was never a separate phase: the node has been the permanent box since 2026-10-22, with
+Martin's household driving it from the Home app and the GX, and every release since went live
+the day it was built. What it has shown:
+
+- **One real fault, found by the soak and fixed in 0.11.0 (2026-11-09).** The adapters and the GX
+  controls talked to each other: a value moved twice within a second by the exclusivity came
+  back late and was read as a person's gesture, and the two sides fed each other over 10,000
+  commands in minutes. A value now counts as ours for 20 s (`ECHO_WINDOW_MS`), and a loop breaker
+  stops an adapter at 8 requests per 10 s. The journal carries the trail if anything like it
+  recurs. One unattributed `{"heating":{"on":false}}` 28 s after a restart the same day has not
+  been seen again.
+- **Writes confirm.** Every command and clock write watched on the panel since 2026-10-19 has
+  been confirmed by the CP Plus, with every echo verified; the one-desired-state merge has been
+  live since 2026-11-13 under real rapid-fire use from HomeKit and the GX.
+- **Not measured as the plan asked:** guard trips, missed `0x18`, memory and loop delay over days
+  have not been collected from the live node - the journal is volatile and the debug tracing was
+  turned off on 2026-11-24. Worth one deliberate pass: the worker's `stats` (guard, echo and
+  stale counters, latency, `loopDelayP99`) sampled daily for a week, and the worker process's RSS
+  from `ps` on the Pi beside them, since the statistics carry no memory figure.
+
+### Remaining
+
+1. **Release 0.14.0** - replaced requests end `cancelled`, the worker's death fails what it held,
+   the state leads the verdict - once it has run on the Pi for a few days.
+2. **A week of numbers for P4**: sample the worker statistics daily from the live node; 0 guard
+   trips, 0 missed `0x18`, flat memory, stable loop delay closes it. Add a daily `{"clock":"now"}`
+   repeat to the live flow while there; compute "now" at upload time in the slave only if the
+   3-4 s lag ever matters.
 3. Optional: `uploadSequence: minimal` experiment (single `0x32`) to learn what the extra buffers
    are for - the 2026-11 box sent fewer buffers for the same changes and the CP Plus accepted
    them, so the extras may simply be belt and braces; the `--delay-ms` sweep beyond 12 ms to find
@@ -213,6 +302,14 @@ rebuilt; and Tailscale subnet routing was advertised with IP forwarding off.
 4. Open protocol questions (not blocking): command ids `0x0b` (registration only) and
    `0x17`-as-cid; what the `ventOrOperating` low nibble counts; what drives the `error_code`
    alternation during a fault. _What makes the master pause is answered: the heater running._
+
+The P3 checklist of 2026-10-22 is done in use rather than in one sitting: the Home app shows three
+Thermostat cards (heating with a linked fan at 33/67/100 %, hot water, AC with a linked fan) and
+three sensors; the GX shows two stepped-switch groups with labels from Martin's gui-v2 branch;
+heating, water and AC are all driven from both and confirmed on the panel. The two open points
+are settled: the fan percentages read fine, and a fan linked to a Thermostat gets a slider under
+the tile's settings (a fan linked to a HeaterCooler gets no tile at all, which is why the AC is a
+Thermostat too).
 
 ---
 
@@ -325,6 +422,10 @@ planned: no 0xBA in 30 s → stalled; 120 s → failed; no 0x18 poll for >20 s �
 ```
 
 ## Node-RED surface
+
+_As approved 2026-10-19. Superseded on 2026-10-21: the input is the intent vocabulary
+(`{"heating":{"on":true,"target":19}}`, `{"water":{"mode":"hot"}}`, `{"ac":{...}}`,
+`{"energy":{...}}`, `{"remember":{...}}`, `{"clock":"now"}`), and the README is the reference._
 
 - Input: `{ targetTempRoom?, heatingMode?, targetTempWater?, ac?: {mode?, fanSpeed?, targetTemp?} }`;
   empty/`"get"` = state; `{command:'enable-tx'}`. Invalid → `done(err)`, nothing queued.

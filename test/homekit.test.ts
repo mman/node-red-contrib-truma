@@ -86,20 +86,24 @@ describe('the HomeKit layout', () => {
     }
   });
 
-  it('restricts the pickers to off/heat and off/cool, and the dials to what the panel offers', () => {
+  it('restricts the pickers to off/heat and off/cool plus Auto for Siri, and the dials to what the panel offers', () => {
+    // Auto is there because "turn on the heating" over Siri writes Auto
+    // whatever the picker offers (seen on the HAP log, 2026-11-25), and a
+    // value the service refuses comes back to Siri as "not responding".
     expect(CHARACTERISTIC_PROPERTIES['room-thermostat']).toMatchObject({
-      TargetHeatingCoolingState: { validValues: [0, 1] },
+      TargetHeatingCoolingState: { validValues: [0, 1, 3] },
+      CurrentHeatingCoolingState: { validValues: [0, 1] },
       TargetTemperature: { minValue: 5, maxValue: 30, minStep: 1 },
     });
     // Three stops, one per level.
     expect(CHARACTERISTIC_PROPERTIES['water-thermostat']).toMatchObject({
-      TargetHeatingCoolingState: { validValues: [0, 1] },
+      TargetHeatingCoolingState: { validValues: [0, 1, 3] },
       TargetTemperature: { minValue: 40, maxValue: 60, minStep: 10 },
     });
     // Off or cool on the picker; "current" is left whole, so a hot run set
     // at the panel is reported as heating.
     expect(CHARACTERISTIC_PROPERTIES['ac-thermostat']).toEqual({
-      TargetHeatingCoolingState: { validValues: [0, 2] },
+      TargetHeatingCoolingState: { validValues: [0, 2, 3] },
       TargetTemperature: { minValue: 16, maxValue: 30, minStep: 1 },
     });
   });
@@ -157,6 +161,10 @@ describe('room thermostat', () => {
     });
     expect(ask('room-thermostat', { TargetHeatingCoolingState: 0 }, heating).intent).toEqual({
       heating: { on: false },
+    });
+    // Siri's "turn on the heating" is Auto, which means the same here.
+    expect(ask('room-thermostat', { TargetHeatingCoolingState: 3 }, idle).intent).toEqual({
+      heating: { on: true },
     });
     // Both in one message: on at that temperature.
     expect(
@@ -276,6 +284,10 @@ describe('water thermostat', () => {
     expect(ask('water-thermostat', { TargetHeatingCoolingState: 0 }, water).intent).toEqual({
       water: { mode: 'off' },
     });
+    // Siri's "turn on the hot water" is Auto: on, at the last level.
+    expect(ask('water-thermostat', { TargetHeatingCoolingState: 3 }, idle, b).intent).toEqual({
+      water: { mode: 'boost' },
+    });
     // A stop chosen while off is the water on at that level.
     const r = ask('water-thermostat', { TargetTemperature: 40 }, idle);
     expect(r.intent).toEqual({ water: { mode: 'eco' } });
@@ -336,6 +348,10 @@ describe('air conditioner', () => {
     ).toMatchObject({ ac: { mode: 'cool', target: 25 } });
     expect(ask('ac-thermostat', { TargetHeatingCoolingState: 0 }, cooling).intent).toEqual({
       ac: { on: false },
+    });
+    // Siri's "turn on the air conditioner" is Auto: on, in cool.
+    expect(ask('ac-thermostat', { TargetHeatingCoolingState: 3 }, idle).intent).toEqual({
+      ac: { mode: 'cool' },
     });
     expect(ask('ac-thermostat', { TargetTemperature: 24 }, cooling).intent).toEqual({
       ac: { mode: 'cool', target: 24 },

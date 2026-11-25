@@ -155,6 +155,61 @@ describe('adapter core: a request from outside', () => {
     expect(state.local).toBeNull();
   });
 
+  it('does not take back a request that the pending command carries', () => {
+    // We asked for 19; a newer command laid over ours carries it and ours is
+    // ended for it. The state showing a pending command that covers our
+    // request arrives first - the node emits it before the worker can
+    // answer - and clears it; the cancelled verdict then finds nothing.
+    const { results, state } = run([
+      { kind: 'state', control: idle, tMs: 0 },
+      { kind: 'integration', message: { set: 19 }, tMs: 1 },
+      {
+        kind: 'state',
+        control: {
+          ...idle,
+          pending: { id: 'x', phase: 'planned', intent: { heating: { target: 19 } }, sinceMs: 1 },
+        },
+        tMs: 2,
+      },
+      {
+        kind: 'verdict',
+        ok: false,
+        detail: 'replaced by a newer command',
+        mine: true,
+        seq: 1,
+        tMs: 3,
+      },
+    ]);
+    expect(results[3]!.emit).toBeNull();
+    expect(results[3]!.note).toBeNull();
+    expect(state.local).toBeNull();
+  });
+
+  it('takes back a replaced request whose content the newer command dropped', () => {
+    // The same, but the newer command switched the heating off: ours is not
+    // carried, and its cancelled verdict takes it back like any failure.
+    const pendingOff: TrumaControl = {
+      ...idle,
+      pending: { id: 'y', phase: 'planned', intent: { heating: { on: false } }, sinceMs: 5 },
+    };
+    const { results, state } = run([
+      { kind: 'state', control: idle, tMs: 0 },
+      { kind: 'integration', message: { set: 19 }, tMs: 1 },
+      { kind: 'state', control: pendingOff, tMs: 2 },
+      {
+        kind: 'verdict',
+        ok: false,
+        detail: 'replaced by a newer command',
+        mine: true,
+        seq: 1,
+        tMs: 3,
+      },
+    ]);
+    expect(results[3]!.emit).toEqual({ value: 0, on: false });
+    expect(results[3]!.note).toContain('reverted');
+    expect(state.local).toBeNull();
+  });
+
   it('keeps a request shown while the state has not caught up, then stops on the verdict', () => {
     const { results, state } = run([
       { kind: 'state', control: idle, tMs: 0 },

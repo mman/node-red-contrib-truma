@@ -739,9 +739,38 @@ describe('truma-inetbox node in dry-run and active modes', () => {
     expect(control.water).toMatchObject({ mode: 'eco', target: 40 });
   }, 15_000);
 
+  /**
+   * A worker client that keeps the node's commands from the n-th on until
+   * released, in order - a slow IPC queue, which only the forked worker has
+   * and the in-process one does not. Everything else passes at once.
+   */
+  function holdCommandsFrom(n: number) {
+    const held: (() => void)[] = [];
+    let holding = false;
+    class HoldingWorkerClient extends LocalWorkerClient {
+      override send(message: Parameters<LocalWorkerClient['send']>[0]): void {
+        if (message.type === 'command' && message.id.endsWith(`-${n}`)) holding = true;
+        if (holding && message.type === 'command') held.push(() => super.send(message));
+        else super.send(message);
+      }
+    }
+    setWorkerClientFactory(() => new HoldingWorkerClient());
+    return {
+      held: () => held.length,
+      release: () => {
+        holding = false;
+        for (const send of held.splice(0)) send();
+      },
+      restore: () => setWorkerClientFactory(() => new LocalWorkerClient()),
+    };
+  }
+
   /** A CP Plus that has let the guard pass and pushed its settings, heating off. */
-  async function activeMaster(settingsOverrides: Record<string, number>) {
-    const rw = useWritable({ bytes: [] });
+  async function activeMaster(
+    settingsOverrides: Record<string, number>,
+    fake: FakePortOptions = { bytes: [] },
+  ) {
+    const rw = useWritable(fake);
     await helper.load(registerTrumaInetbox, flow({ ...fast, mode: 'active', confirmActive: true }));
     const n1 = helper.getNode('n1');
     const commands = received(helper.getNode('commands'));
@@ -778,53 +807,80 @@ describe('truma-inetbox node in dry-run and active modes', () => {
       for (let c = 1; c <= 4; c++) await master.acknowledge(c);
       await master.pushSettings(push);
     };
-    return { n1, commands, master, phase, byTag, lastByTag, control, pendingIs, uploadAndConfirm };
+    return {
+      n1,
+      commands,
+      states,
+      master,
+      port: rw[0] as FakeWritablePort,
+      phase,
+      byTag,
+      lastByTag,
+      control,
+      pendingIs,
+      uploadAndConfirm,
+    };
   }
 
-  it('one desired state: three moves in quick succession become one command, and all get its verdict', async () => {
+  it('one desired state: three moves in quick succession become one command', async () => {
     // Fan to High, 22 on the dial, the switch on: one thing, three moves,
     // faster than the CP Plus asks for the upload. Each request is laid over
-    // the one pending; the earlier ones end merged, not cancelled, and the
-    // verdict of the one that went to the bus is theirs too.
+    // the one pending, so the worker sees one command that carries all three.
+    // The two it replaced are over, in the worker's words; what they asked
+    // for is in the third, and the control view shows the whole of it.
     const m = await activeMaster({ heating_mode: 0, target_temp_room: 0 });
+    // The order things reach the outputs in: the state carrying a newer
+    // command as pending must come before the verdict on the one it replaces,
+    // or an adapter would take its change back for a moment.
+    const timeline: string[] = [];
+    helper.getNode('state').on('input', ((msg: Record<string, unknown>) => {
+      const pending = (msg.payload as { control: { pending: { id: string } | null } }).control
+        .pending;
+      timeline.push(`state pending ${pending?.id.replace(/^.*-/, '') ?? 'none'}`);
+    }) as never);
+    helper.getNode('commands').on('input', ((msg: Record<string, unknown>) => {
+      timeline.push(`${String(msg.tag)} ${(msg.payload as { phase: string }).phase}`);
+    }) as never);
     m.n1.receive({ payload: { heating: { mode: 'high' } }, tag: 'first' });
     m.n1.receive({ payload: { heating: { target: 22 } }, tag: 'second' });
     m.n1.receive({ payload: { heating: { on: true } }, tag: 'third' });
-    await waitFor(() => (m.byTag('second').includes('merged') ? true : undefined));
-    expect(m.byTag('first')).toEqual(['planned', 'merged']);
-    expect(m.byTag('second')).toEqual(['planned', 'merged']);
+    await waitFor(() => (m.byTag('second').includes('cancelled') ? true : undefined));
+    expect(m.byTag('first')).toEqual(['planned', 'cancelled']);
+    expect(m.byTag('second')).toEqual(['planned', 'cancelled']);
     expect(m.byTag('third')).toEqual(['planned']);
-    // The first was folded into the second, and travelled with it into the third.
-    for (const tag of ['first', 'second']) {
-      expect(m.lastByTag(tag)).toMatchObject({
-        terminal: false,
-        ok: null,
-        mergedInto: expect.stringMatching(tag === 'first' ? /-2$/ : /-3$/),
-      });
-    }
-    expect((m.lastByTag('third') as { absorbed: string[] }).absorbed).toHaveLength(2);
-    // The control view shows the whole of it as pending - the first's High
-    // kept under the second's 22, the mode the third's "on" would otherwise
-    // have reset to eco - over the bus's values, which no request touches.
+    // Each names the command that took its place, so a flow can follow it.
+    expect(m.lastByTag('first')).toMatchObject({
+      terminal: true,
+      ok: false,
+      detail: 'replaced by a newer command',
+      replacedBy: expect.stringMatching(/-2$/),
+    });
+    expect(m.lastByTag('second')).toMatchObject({
+      terminal: true,
+      ok: false,
+      detail: 'replaced by a newer command',
+      replacedBy: expect.stringMatching(/-3$/),
+    });
+    // The third is the whole of it: the first's High kept under the second's
+    // 22, the mode the third's "on" would otherwise have reset to eco.
+    expect(m.lastByTag('third')).toMatchObject({
+      intent: { heating: { on: true, mode: 'high', target: 22 } },
+      effective: { heatingMode: 'high', targetTempRoom: 22 },
+    });
+    expect(timeline.indexOf('state pending 2')).toBeLessThan(timeline.indexOf('first cancelled'));
+    expect(timeline.indexOf('state pending 3')).toBeLessThan(timeline.indexOf('second cancelled'));
+    // The control view shows it as pending, over the bus's values, which no
+    // request touches.
     await m.pendingIs({ heating: { on: true, mode: 'high', target: 22 } });
     expect(m.control().heating).toMatchObject({ on: false, target: null });
 
     // One upload sequence; the confirming push proves the bytes: high, 22.
     await m.uploadAndConfirm({ target_temp_room: tempToCode(22), heating_mode: 10 });
     await waitFor(() => (m.byTag('third').at(-1) === 'confirmed' ? true : undefined));
-    await waitFor(() => (m.byTag('first').at(-1) === 'confirmed' ? true : undefined));
-    for (const tag of ['first', 'second']) {
-      expect(m.byTag(tag)).toEqual(['planned', 'merged', 'confirmed']);
-      // The verdict is the carrier's throughout: what went to the bus was
-      // high at 22, not the 18 the first request was filled in with.
-      expect(m.lastByTag(tag)).toMatchObject({
-        terminal: true,
-        ok: true,
-        mergedInto: expect.stringMatching(/-3$/),
-        intent: { heating: { on: true, mode: 'high', target: 22 } },
-        effective: { heatingMode: 'high', targetTempRoom: 22 },
-      });
-    }
+    expect(m.lastByTag('third')).toMatchObject({ terminal: true, ok: true });
+    // The replaced requests hear nothing more.
+    expect(m.byTag('first')).toEqual(['planned', 'cancelled']);
+    expect(m.byTag('second')).toEqual(['planned', 'cancelled']);
     await waitFor(() =>
       m.control().pending === null && m.control().heating.on ? true : undefined,
     );
@@ -850,16 +906,15 @@ describe('truma-inetbox node in dry-run and active modes', () => {
       expect.stringContaining('boost asked for, high sent'),
     ]);
     await m.pendingIs({ heating: { on: true, mode: 'high', target: 18 } });
-    // The dial moves while it waits. What the boost request asked for, as
-    // sent, is high - so high at 20 carries it forward: merged, not
-    // cancelled, and the tile that showed boost settles on the verdict.
+    // The dial moves while it waits: high at 20 takes its place, carrying
+    // the high the boost became. The boost request is over; the tile that
+    // showed boost settles on what the pending command projects.
     m.n1.receive({ payload: { heating: { target: 20 } }, tag: 'second' });
-    await waitFor(() => (m.byTag('boost').includes('merged') ? true : undefined));
-    expect(m.byTag('boost')).toEqual(['planned', 'merged']);
+    await waitFor(() => (m.byTag('boost').includes('cancelled') ? true : undefined));
+    expect(m.byTag('boost')).toEqual(['planned', 'cancelled']);
     await m.pendingIs({ heating: { on: true, mode: 'high', target: 20 } });
     await m.uploadAndConfirm({ target_temp_room: tempToCode(20), heating_mode: 10 });
-    await waitFor(() => (m.byTag('boost').at(-1) === 'confirmed' ? true : undefined));
-    expect(m.byTag('second').at(-1)).toBe('confirmed');
+    await waitFor(() => (m.byTag('second').at(-1) === 'confirmed' ? true : undefined));
     expect((m.lastByTag('boost') as { applied: string[] }).applied).toEqual([
       expect.stringContaining('boost asked for, high sent'),
     ]);
@@ -871,7 +926,7 @@ describe('truma-inetbox node in dry-run and active modes', () => {
       trail(/^command \S+ from flow: heating boost → writing heating high 18 °C \(boost asked for/),
     ).toBe(true);
     expect(trail(/^command \S+ from flow: heating 20 °C → writing heating high 20 °C$/)).toBe(true);
-    expect(trail(/^command \S+ merged into \S+$/)).toBe(true);
+    expect(trail(/^command \S+ cancelled after [\d.]+s: replaced by a newer command$/)).toBe(true);
     // The change is named with the command it belongs to - still in flight,
     // or just confirmed on the very push that carries it, whichever the
     // worker reported first - rather than left to look like the panel's own.
@@ -883,7 +938,6 @@ describe('truma-inetbox node in dry-run and active modes', () => {
     // The note is part of the command's line, not a line of its own.
     expect(logs.filter((l) => l.startsWith('boost asked for'))).toEqual([]);
     expect(trail(/^command \S+ confirmed after [\d.]+s: the CP Plus now reports/)).toBe(true);
-    expect(trail(/^command \S+ confirmed with \S+$/)).toBe(true);
     // And nothing about the phases in between.
     expect(trail(/uploading|awaiting-ack|acked/)).toBe(false);
   }, 15_000);
@@ -967,38 +1021,197 @@ describe('truma-inetbox node in dry-run and active modes', () => {
     expect(m.lastByTag('clock')).not.toHaveProperty('intent');
   }, 15_000);
 
-  it('re-judges what a merged command carried when it is merged on in turn', async () => {
-    // Three moves before the worker has answered any - which only an
-    // asynchronous worker shows, so this one answers a few ms late. High,
-    // then 22 (which carries the high), then eco (which carries the 22 but
-    // drops the high). When the worker ends the first two, the first must
-    // not ride into eco on the second's back and be told "confirmed".
-    class LateWorkerClient extends LocalWorkerClient {
-      override send(message: Parameters<LocalWorkerClient['send']>[0]): void {
-        setTimeout(() => super.send(message), 5);
-      }
-    }
-    setWorkerClientFactory(() => new LateWorkerClient());
+  it('a refused command changes nothing for the one before it', async () => {
+    // High, then 22: the first is over, the second pending. Then a request the
+    // worker refuses - heating and air conditioning in one, with no AC frame
+    // seen. It ends failed, alone; the second goes on and is confirmed.
+    const m = await activeMaster({ heating_mode: 0, target_temp_room: 0 });
+    m.n1.receive({ payload: { heating: { mode: 'high' } }, tag: 'first' });
+    m.n1.receive({ payload: { heating: { target: 22 } }, tag: 'second' });
+    await waitFor(() => (m.byTag('first').includes('cancelled') ? true : undefined));
+    m.n1.receive({ payload: { heating: { target: 22 }, ac: { mode: 'vent' } }, tag: 'third' });
+    await waitFor(() => (m.byTag('third').length > 0 ? true : undefined));
+    expect(m.byTag('third')).toEqual(['failed']);
+    expect(m.lastByTag('third')).toMatchObject({ terminal: true, ok: false });
+    expect(m.byTag('second')).toEqual(['planned']);
+    await m.pendingIs({ heating: { on: true, mode: 'high', target: 22 } });
+    await m.uploadAndConfirm({ target_temp_room: tempToCode(22), heating_mode: 10 });
+    await waitFor(() => (m.byTag('second').at(-1) === 'confirmed' ? true : undefined));
+    expect(m.byTag('first')).toEqual(['planned', 'cancelled']);
+  }, 15_000);
+
+  it('a request still on its way to the worker when the pending one is confirmed is answered too', async () => {
+    // The third request sits in the pipe to the worker while the second is
+    // confirmed; the worker then refuses it. Each has its own answer, and
+    // nothing is left pending.
+    const hold = holdCommandsFrom(3);
     try {
       const m = await activeMaster({ heating_mode: 0, target_temp_room: 0 });
       m.n1.receive({ payload: { heating: { mode: 'high' } }, tag: 'first' });
       m.n1.receive({ payload: { heating: { target: 22 } }, tag: 'second' });
-      m.n1.receive({ payload: { heating: { mode: 'eco' } }, tag: 'third' });
       await waitFor(() => (m.byTag('first').includes('cancelled') ? true : undefined));
-      expect(m.byTag('first')).toEqual(['planned', 'merged', 'cancelled']);
-      expect(m.lastByTag('first')).toMatchObject({ terminal: true, ok: false });
-      expect(m.byTag('second')).toEqual(['planned', 'merged']);
-      await m.pendingIs({ heating: { on: true, mode: 'eco', target: 22 } });
-      await m.uploadAndConfirm({ target_temp_room: tempToCode(22), heating_mode: 1 });
-      await waitFor(() => (m.byTag('third').at(-1) === 'confirmed' ? true : undefined));
+      m.n1.receive({ payload: { heating: { target: 22 }, ac: { mode: 'vent' } }, tag: 'third' });
+      expect(hold.held()).toBe(1);
+      await m.uploadAndConfirm({ target_temp_room: tempToCode(22), heating_mode: 10 });
       await waitFor(() => (m.byTag('second').at(-1) === 'confirmed' ? true : undefined));
-      expect(m.byTag('first')).toEqual(['planned', 'merged', 'cancelled']);
+      expect(m.byTag('third')).toEqual([]);
+      hold.release();
+      await waitFor(() => (m.byTag('third').length > 0 ? true : undefined));
+      expect(m.byTag('third')).toEqual(['failed']);
+      await waitFor(() => (m.control().pending === null ? true : undefined));
     } finally {
-      setWorkerClientFactory(() => new LocalWorkerClient());
+      hold.restore();
     }
   }, 15_000);
 
-  it('a request whose content a newer one drops is cancelled, not merged', async () => {
+  it('a refusal between two requests changes nothing for the one after it', async () => {
+    // High, 22; then air conditioning with heating (refused: no AC frame) and
+    // high at 22 again, both on their way to the worker together. The worker
+    // refuses the third and takes the fourth, which replaces the second.
+    const hold = holdCommandsFrom(3);
+    try {
+      const m = await activeMaster({ heating_mode: 0, target_temp_room: 0 });
+      m.n1.receive({ payload: { heating: { mode: 'high' } }, tag: 'first' });
+      m.n1.receive({ payload: { heating: { target: 22 } }, tag: 'second' });
+      await waitFor(() => (m.byTag('first').includes('cancelled') ? true : undefined));
+      m.n1.receive({ payload: { heating: { target: 22 }, ac: { mode: 'vent' } }, tag: 'third' });
+      m.n1.receive({ payload: { heating: { mode: 'high', target: 22 } }, tag: 'fourth' });
+      expect(hold.held()).toBe(2);
+      hold.release();
+      await waitFor(() => (m.byTag('fourth').includes('planned') ? true : undefined));
+      expect(m.byTag('third')).toEqual(['failed']);
+      expect(m.byTag('second')).toEqual(['planned', 'cancelled']);
+      expect(m.lastByTag('fourth')).toMatchObject({
+        intent: { heating: { on: true, mode: 'high', target: 22 } },
+      });
+      await m.uploadAndConfirm({ target_temp_room: tempToCode(22), heating_mode: 10 });
+      await waitFor(() => (m.byTag('fourth').at(-1) === 'confirmed' ? true : undefined));
+    } finally {
+      hold.restore();
+    }
+  }, 15_000);
+
+  it('a command ended by the guard while its successor is unanswered still ends every request', async () => {
+    // The second is pending and the third on its way when an echo comes back
+    // wrong and the guard stops transmitting: the worker fails the second,
+    // then refuses the third. Every request has a terminal verdict and
+    // nothing is left pending.
+    const hold = holdCommandsFrom(3);
+    const fake: FakePortOptions = { bytes: [] };
+    try {
+      const m = await activeMaster({ heating_mode: 0, target_temp_room: 0 }, fake);
+      m.n1.receive({ payload: { heating: { mode: 'high' } }, tag: 'first' });
+      m.n1.receive({ payload: { heating: { target: 22 } }, tag: 'second' });
+      await waitFor(() => (m.byTag('first').includes('cancelled') ? true : undefined));
+      m.n1.receive({ payload: { heating: { target: 22 }, ac: { mode: 'vent' } }, tag: 'third' });
+      expect(hold.held()).toBe(1);
+      fake.corruptEchoByte = 0;
+      await m.master.poll18();
+      await waitFor(() => (m.byTag('second').includes('failed') ? true : undefined));
+      hold.release();
+      await waitFor(() => (m.byTag('third').length > 0 ? true : undefined));
+      expect(m.byTag('third')).toEqual(['failed']);
+      expect(m.byTag('second')).toEqual(['planned', 'failed']);
+      for (const tag of ['first', 'second', 'third'])
+        expect(m.lastByTag(tag)).toMatchObject({ terminal: true, ok: false });
+      await waitFor(() => (m.control().pending === null ? true : undefined));
+    } finally {
+      hold.restore();
+    }
+  }, 15_000);
+
+  it('a command held behind an upload takes over once the buffer is out', async () => {
+    // The CP Plus has asked for the first command's buffer and its frames are
+    // queued when the second arrives: held, and told so. The buffer goes out
+    // as it is; then the first is over and the second is the command.
+    const m = await activeMaster({ heating_mode: 0, target_temp_room: 0 });
+    m.n1.receive({ payload: { heating: { mode: 'high' } }, tag: 'first' });
+    await waitFor(() => (m.byTag('first').includes('planned') ? true : undefined));
+    expect(toHexBytes((await m.master.poll18())!)).toBe('ff ff ff ff ff ff ff ff 27');
+    await m.master.frame(
+      LIN_ID.TP_MASTER_TO_SLAVE,
+      [0x03, 0x10, 0x0b, 0xba, 0x00, 0x1f, 0x00, 0x1e],
+    );
+    await m.master.frame(
+      LIN_ID.TP_MASTER_TO_SLAVE,
+      [0x03, 0x21, 0x00, 0x00, 0x22, 0xff, 0xff, 0xff],
+    );
+    await waitFor(() => (m.byTag('first').includes('uploading') ? true : undefined));
+    m.n1.receive({ payload: { heating: { target: 22 } }, tag: 'second' });
+    await waitFor(() => (m.byTag('second').includes('planned') ? true : undefined));
+    expect(m.lastByTag('second')).toMatchObject({ detail: expect.stringContaining('held') });
+    expect(m.byTag('first')).not.toContain('cancelled');
+    const frames: Uint8Array[] = [];
+    for (let i = 0; i < 8; i++) {
+      const f = await m.master.poll3d();
+      if (!f) break;
+      frames.push(f);
+    }
+    expect(frames).toHaveLength(7);
+    await waitFor(() => (m.byTag('first').includes('cancelled') ? true : undefined));
+    for (let k = 0; k < 4; k++)
+      expect(await m.master.requestUpload(), `buffer ${k}`).toHaveLength(7);
+    await waitFor(() => (m.byTag('second').includes('awaiting-ack') ? true : undefined));
+    const counters = (m.lastByTag('second') as { counters: number[] }).counters;
+    expect(counters).toHaveLength(4);
+    for (const c of counters) await m.master.acknowledge(c);
+    await m.master.pushSettings({ target_temp_room: tempToCode(22), heating_mode: 10 });
+    await waitFor(() => (m.byTag('second').at(-1) === 'confirmed' ? true : undefined));
+    expect(m.byTag('first')).toEqual(['planned', 'uploading', 'cancelled']);
+  }, 15_000);
+
+  it('when the worker goes away, every pending request fails at once', async () => {
+    // The port closes under the worker with a command pending. The worker
+    // that comes back has never heard of it, so it is failed here and now -
+    // the adapter that sent it takes its change back, and nothing stays
+    // pending in the control view until a sweep gets round to it.
+    const m = await activeMaster({ heating_mode: 0, target_temp_room: 0 });
+    const timeline: string[] = [];
+    helper.getNode('state').on('input', ((msg: Record<string, unknown>) => {
+      const pending = (msg.payload as { control: { pending: unknown } }).control.pending;
+      timeline.push(pending ? 'state pending' : 'state clear');
+    }) as never);
+    helper.getNode('commands').on('input', ((msg: Record<string, unknown>) => {
+      timeline.push(`${String(msg.tag)} ${(msg.payload as { phase: string }).phase}`);
+    }) as never);
+    m.n1.receive({ payload: { heating: { mode: 'high' } }, tag: 'first' });
+    await waitFor(() => (m.byTag('first').includes('planned') ? true : undefined));
+    m.port.disconnect();
+    await waitFor(() => (m.byTag('first').includes('failed') ? true : undefined));
+    expect(m.lastByTag('first')).toMatchObject({
+      terminal: true,
+      ok: false,
+      detail: 'the serial port closed',
+    });
+    // The state with nothing pending goes out at once, ahead of the verdict -
+    // not on the next state the worker happens to send.
+    await waitFor(() => (timeline.includes('state clear') ? true : undefined));
+    expect(timeline.indexOf('state clear')).toBe(timeline.indexOf('first failed') - 1);
+    // The worker's own late word on the command, if any, is not a second verdict.
+    await waitFor(() => (m.control().pending === null ? true : undefined));
+    expect(m.byTag('first').filter((p) => p === 'failed')).toHaveLength(1);
+  }, 15_000);
+
+  it('a command whose buffers are already up ends unconfirmed, not failed, when the worker goes away', async () => {
+    // The CP Plus has every buffer and has acknowledged them; only its push
+    // is awaited. The worker dies before it comes. The write may well have
+    // taken - the slave's own word for that is unconfirmed, and so is this.
+    const m = await activeMaster({ heating_mode: 0, target_temp_room: 0 });
+    m.n1.receive({ payload: { heating: { mode: 'high' } }, tag: 'first' });
+    await waitFor(() => (m.byTag('first').includes('planned') ? true : undefined));
+    expect(toHexBytes((await m.master.poll18())!)).toBe('ff ff ff ff ff ff ff ff 27');
+    for (let k = 0; k < 4; k++)
+      expect(await m.master.requestUpload(), `buffer ${k}`).toHaveLength(7);
+    for (let c = 1; c <= 4; c++) await m.master.acknowledge(c);
+    await waitFor(() => (m.byTag('first').includes('acked') ? true : undefined));
+    m.port.disconnect();
+    await waitFor(() => (m.byTag('first').at(-1) === 'unconfirmed' ? true : undefined));
+    expect(m.lastByTag('first')).toMatchObject({ terminal: true, ok: false });
+    expect(m.byTag('first')).not.toContain('failed');
+    await waitFor(() => (m.control().pending === null ? true : undefined));
+  }, 15_000);
+
+  it('a request whose content a newer one drops is cancelled like any other', async () => {
     const m = await activeMaster({ heating_mode: 0, target_temp_room: 0 });
     m.n1.receive({ payload: { heating: { mode: 'high' } }, tag: 'first' });
     m.n1.receive({ payload: { heating: { on: false } }, tag: 'second' });
@@ -1016,11 +1229,11 @@ describe('truma-inetbox node in dry-run and active modes', () => {
     const m = await activeMaster({ heating_mode: 0, target_temp_room: 0 });
     m.n1.receive({ payload: { heating: { on: true } }, tag: 'switch' });
     m.n1.receive({ payload: { remember: { heating: { target: 23 } } }, tag: 'slider' });
-    await waitFor(() => (m.byTag('switch').includes('merged') ? true : undefined));
+    await waitFor(() => (m.byTag('switch').includes('cancelled') ? true : undefined));
     expect(m.byTag('slider')).toEqual(['planned']);
     await m.pendingIs({ heating: { on: true, mode: 'eco', target: 23 } });
     await m.uploadAndConfirm({ target_temp_room: tempToCode(23), heating_mode: 1 });
-    await waitFor(() => (m.byTag('switch').at(-1) === 'confirmed' ? true : undefined));
+    await waitFor(() => (m.byTag('slider').at(-1) === 'confirmed' ? true : undefined));
   }, 15_000);
 
   it('remembers the last known state across a redeploy when asked to', async () => {

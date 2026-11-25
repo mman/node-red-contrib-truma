@@ -194,6 +194,12 @@ describe('covers', () => {
     const pending: Intent = { heating: { on: true, mode: 'high', target: 22 } };
     expect(covers(pending, { heating: { mode: 'high' } })).toBe(true);
     expect(covers(pending, { heating: { mode: 'eco' } })).toBe(false);
+    // A boost the node sent as high is carried by the high: that is all the
+    // node will ever make of it. Not the other way round.
+    expect(covers(pending, { heating: { mode: 'boost' } })).toBe(true);
+    expect(covers({ heating: { on: true, mode: 'boost' } }, { heating: { mode: 'high' } })).toBe(
+      false,
+    );
     expect(covers(pending, { heating: { target: 20 } })).toBe(false);
     expect(covers({ ac: { on: true, mode: 'cool', fan: 'high' } }, { ac: { fan: 'high' } })).toBe(
       true,

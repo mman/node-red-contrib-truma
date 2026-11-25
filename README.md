@@ -296,10 +296,13 @@ never reaches the bus.
    in `rejected-by-panel`, `unconfirmed`, `stalled`, `failed` or `cancelled`. A command the node
    refuses at its input - in passive or dry-run mode, or with no worker - ends in `rejected` at
    once, alongside the error on the input, so an adapter that has already shown the change can
-   take it straight back. A command a newer one carries forward (see
-   [Who owns the truth](#who-owns-the-truth)) reports `merged` with `mergedInto`, which is not
-   terminal: the newer command's verdict is then repeated under its id, and the newer command's
-   messages list what it carries in `absorbed`.
+   take it straight back. A command a newer one replaces ends `cancelled`, in the worker's words,
+   with the newer command's id in `replacedBy` - or `failed` with `replacedBy`, when it gave up
+   its upload retries and a command held behind it took over; what it asked for lives on in that
+   command's `intent`, which the state shows as `control.pending` - unless the newer command
+   dropped it, High then off, in which case the request is simply over (see
+   [Who owns the truth](#who-owns-the-truth)). If the worker goes away with commands pending, or
+   the node is redeployed, they end `failed` at once rather than waiting out a timeout.
 
 ### Status
 
@@ -321,7 +324,7 @@ At Node-RED's default log level the node keeps a paper trail of what mattered, a
 - **What was asked, and what went to the bus**, once per command:
   `command 7f3a-12 from victron heater mode: heating boost → writing heating high 22 °C (boost asked for, high sent: …)`
   — the sender is the adapter that tagged the message, by its node name, or `flow`.
-- **How it ended**, once: `command 7f3a-12 confirmed after 4.2s: the CP Plus now reports the values that were sent [counters 5, 6, 7, 8]`, or `cancelled`/`unconfirmed`; a request folded into a newer one says `merged into 7f3a-13` and later `confirmed with 7f3a-13`. Failures and rejections by the panel are warnings.
+- **How it ended**, once: `command 7f3a-12 confirmed after 4.2s: the CP Plus now reports the values that were sent [counters 5, 6, 7, 8]`, or `cancelled after 0.8s: replaced by a newer command`/`unconfirmed`. Failures and rejections by the panel are warnings.
 - **What the CP Plus now reports that it did not before** — heating mode, room and water targets, energy source and power, operating status, error code, and the air conditioner's mode, fan and target:
   `CP Plus: heating off → high, room target off → 22 °C (command 7f3a-12 confirmed)` — the suffix names the command the change belongs to, `in flight` or just decided, so it is not mistaken for the panel's own doing; a line without one is the panel's. Temperatures, the clock, the display and the bookkeeping are not logged; they change all the time.
 - A setpoint chosen while the appliance is off: `next setpoint from homekit thermostat: heating 23 °C`.
@@ -501,13 +504,28 @@ upload. Each request is laid over the desired state: the first makes it "on, hig
 adds 22; the third's "on" keeps the high rather than resetting it to eco, because the mode is
 resolved from what is asked before what the bus reports. The worker holds one command and
 replaces it with each newer one, but every command it receives is the whole desired state, so
-nothing asked for is lost. Each replaced request ends `merged` on output 3 - not terminal, no
-`ok` yet - and gets the verdict of the command that carried it when the CP Plus has spoken: here
-one upload sequence, with counters 1 to 4, and three `confirmed` messages. A request whose
-content a newer one drops - High, then off - is not carried: it ends `cancelled`, a terminal
-`ok: false`, as it should. A section the request does not name stays as it was asked for, water
-included; off discards the rest of its section; switching one appliance on drops a pending
-switch-on of the other, as the policy would. A flow that wants a clean slate names every section.
+nothing asked for is lost. Each replaced request ends `cancelled` on output 3, in the worker's
+words, "replaced by a newer command", with that command's id in `replacedBy`: here one upload
+sequence, with counters 1 to 4, and one `confirmed` message, the third's. The first two are not
+told about it, and need not be: what they asked for is in the third's `intent`, the state showed
+it as `pending` from the moment the third was sent, and the confirmed values arrive in the state
+like any other change. A request whose content the newer one drops - High, then off - gets the
+same `cancelled`, and is simply over. The node emits the state with the newer command pending
+before the worker can answer, so on the node's own outputs it precedes the verdict on the one it
+replaces, and an adapter sees the node carrying its request before it hears that its own command
+is over. When the last pending command ends, the state goes out before its verdict for the same
+reason. A newer request the worker refuses on
+the spot - heating and air conditioning in one, a stale seed, no AC frame yet - ends `failed`
+alone and changes nothing for the command before it. A section the request does not name stays
+as it was asked for, water included; off discards the rest of its section; switching one
+appliance on drops a pending switch-on of the other, as the policy would. A flow that wants a
+clean slate names every section.
+
+Earlier releases kept a replaced request alive as `merged` and repeated the carrying command's
+verdict under its id. That bookkeeping had to guess which command carried which, and the guess
+could be wrong whenever the worker refused a command or ended one on its own. Nothing read those
+verdicts - the adapters follow the state and `pending`, and revert only on a failure of their own
+latest request - so 0.14.0 dropped them.
 
 Where the newer request lands in the worker matters only for the counters:
 
@@ -520,9 +538,10 @@ Where the newer request lands in the worker matters only for the counters:
   the CP Plus's pushes decide what is set.
 
 An adapter that sent one of the three sees its request in the state's `pending` - covered by what
-the merged command carries, not necessarily identical to it - and lets the node's view take over
-from its own. The verdict it gets is the merged command's, tagged with its own request's
-sequence number; a verdict on a request it has since moved on from is ignored.
+the newest command carries, not necessarily identical to it - and lets the node's view take over
+from its own. The `cancelled` that follows for its own request is then nothing to act on; only a
+failure of its latest request, before the state has caught up with it, makes it revert. A
+verdict on a request it has since moved on from is ignored by sequence number.
 
 ### Hardware prerequisites, and the first steps
 
@@ -618,10 +637,17 @@ keeps the level the heating is at (or starts it in eco), the level itself rides 
 the heating card as a speed the slider snaps to, and the water's three levels are three stops on
 its dial. The Home app folds a linked fan into its parent's accessory - it is reachable through
 the tile's settings, not on the tile - which is the right place for it. The numbers on that dial are for the eye - on the bus eco is 40 °C, hot is 60 and boost
-is a code, which evenly spaced reads better than 40/60/200. The air conditioner's picker has only
+is a code, which evenly spaced reads better than 40/60/200. The air conditioner's picker has
 Off and Cool: hot and auto chosen at the panel show as cool, "current" reports heating or cooling
 for what the unit really does, and a setpoint change then keeps the mode the unit is in. Its fan
 is linked under it, as the heating's is: speed while running, ventilation on its own.
+
+Every picker also lists Auto, and that is for Siri, not for the finger. "Turn on the heating"
+over Siri writes Auto to the thermostat whatever modes the picker offers - seen on the HAP log -
+and a value the service does not accept comes back as "Truma Heating is not responding". So Auto
+is accepted and read as the thermostat's own "on": heat for the Combi and the boiler, cool for the
+air conditioner. The state always reports Heat or Cool back, so the picker never rests on Auto,
+and choosing it in the Home app is just another way of switching on.
 
 Thermostats throughout, rather than HomeKit's HeaterCooler for the air conditioner. The heater has
 one setpoint per appliance, and so has a Thermostat, so "set it to 21" over Siri lands on it; the
@@ -633,14 +659,14 @@ Each service node needs its **Characteristic Properties**, which limit the Home 
 heater can do; the example has them filled in, and each `truma homekit` node shows its own with a
 Copy button. For the record:
 
-| Role               | Characteristic Properties                                                                                                                                               |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `room-thermostat`  | `{"TargetHeatingCoolingState":{"validValues":[0,1]},"CurrentHeatingCoolingState":{"validValues":[0,1]},"TargetTemperature":{"minValue":5,"maxValue":30,"minStep":1}}`   |
-| `room-fan`         | `{"RotationSpeed":{"minValue":0,"maxValue":100,"minStep":1}}`                                                                                                           |
-| `water-thermostat` | `{"TargetHeatingCoolingState":{"validValues":[0,1]},"CurrentHeatingCoolingState":{"validValues":[0,1]},"TargetTemperature":{"minValue":40,"maxValue":60,"minStep":10}}` |
-| `ac-thermostat`    | `{"TargetHeatingCoolingState":{"validValues":[0,2]},"TargetTemperature":{"minValue":16,"maxValue":30,"minStep":1}}`                                                     |
-| `ac-fan`           | `{"RotationSpeed":{"minValue":0,"maxValue":100,"minStep":25}}`                                                                                                          |
-| `sensor-*`         | `{"StatusActive":true,"StatusFault":true}`                                                                                                                              |
+| Role               | Characteristic Properties                                                                                                                                                 |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `room-thermostat`  | `{"TargetHeatingCoolingState":{"validValues":[0,1,3]},"CurrentHeatingCoolingState":{"validValues":[0,1]},"TargetTemperature":{"minValue":5,"maxValue":30,"minStep":1}}`   |
+| `room-fan`         | `{"RotationSpeed":{"minValue":0,"maxValue":100,"minStep":1}}`                                                                                                             |
+| `water-thermostat` | `{"TargetHeatingCoolingState":{"validValues":[0,1,3]},"CurrentHeatingCoolingState":{"validValues":[0,1]},"TargetTemperature":{"minValue":40,"maxValue":60,"minStep":10}}` |
+| `ac-thermostat`    | `{"TargetHeatingCoolingState":{"validValues":[0,2,3]},"TargetTemperature":{"minValue":16,"maxValue":30,"minStep":1}}`                                                     |
+| `ac-fan`           | `{"RotationSpeed":{"minValue":0,"maxValue":100,"minStep":25}}`                                                                                                            |
+| `sensor-*`         | `{"StatusActive":true,"StatusFault":true}`                                                                                                                                |
 
 The linked roles' service nodes (the two fans) are not parents, have no bridge, and name the
 parent role's service node as their parent service - the same arrangement as a door with a lock. Only messages
@@ -680,8 +706,8 @@ is no legal starting value to supply; and the narrowing that provokes them is wh
 appliance representable at all - HomeKit's own maximum for a target temperature is 38 °C, so the
 hot water dial has to declare 40-60 to offer 60 in the first place.
 
-Things to say to Siri once paired: "set the heating to 21 degrees", "set the heating fan to 100
-percent" (boost), "turn the heating off",
+Things to say to Siri once paired: "turn on the heating", "set the heating to 21 degrees", "set
+the heating fan to 100 percent" (boost), "turn the heating off", "turn on the hot water",
 "set the hot water to 60" (boost), "turn on the air conditioner", "set the air conditioner to 22",
 "set the air conditioner fan to 50 percent", "what is the water temperature".
 

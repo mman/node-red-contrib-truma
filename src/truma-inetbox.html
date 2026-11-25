@@ -307,9 +307,10 @@
           reports the values that were sent; or <code>rejected-by-panel</code>,
           <code>unconfirmed</code>, <code>stalled</code>, <code>failed</code>,
           <code>cancelled</code>, or <code>rejected</code> - refused at the input, in passive or
-          dry-run mode or with no worker, and never sent. A command a newer one carries forward
-          reports <code>merged</code> with <code>mergedInto</code>, which is not terminal: the newer
-          command's verdict is then repeated under its id. The message carries the properties of the
+          dry-run mode or with no worker, and never sent. A command a newer one replaces ends
+          <code>cancelled</code> with the newer command's id in <code>replacedBy</code>; what it
+          asked for lives on in that command, which the state's <code>control.pending</code>
+          shows, unless the newer command dropped it. The message carries the properties of the
           input message that asked, so a flow can correlate them.
         </dd>
       </dl>

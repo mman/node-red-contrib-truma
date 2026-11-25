@@ -240,9 +240,10 @@ export declare interface WorkerClient {
 
 /**
  * The same core, run in the calling process. For tests, which drive it with
- * fake ports and need no second process, and for the CLI. Not for the node in
- * production: a flow that blocks the event loop would delay the answer to a
- * header, which is the whole reason the worker process exists.
+ * fake ports and need no second process (the CLI uses WorkerCore directly).
+ * Not for the node in production: a flow that blocks the event loop would
+ * delay the answer to a header, which is the whole reason the worker process
+ * exists.
  */
 export class LocalWorkerClient extends EventEmitter implements WorkerClientLike {
   private core?: WorkerCore;
@@ -264,12 +265,17 @@ export class LocalWorkerClient extends EventEmitter implements WorkerClientLike 
   send(message: ToWorker): void {
     const core = this.core;
     if (!core) throw new Error('worker is not running');
-    core.handle(message).catch((err: unknown) => {
-      this.emit('message', {
-        type: 'error',
-        message: err instanceof Error ? err.message : String(err),
-        fatal: message.type === 'open',
-      } satisfies FromWorker);
+    // Handled on a later turn, as the forked worker's message would be: what
+    // the node does after `send` returns happens before any answer, and a
+    // test through this client must see the same order a deployment does.
+    queueMicrotask(() => {
+      core.handle(message).catch((err: unknown) => {
+        this.emit('message', {
+          type: 'error',
+          message: err instanceof Error ? err.message : String(err),
+          fatal: message.type === 'open',
+        } satisfies FromWorker);
+      });
     });
   }
 

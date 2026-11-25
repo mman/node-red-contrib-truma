@@ -14,7 +14,7 @@ import type { CommandPhase } from './truma/slave.js';
 import type { TrumaEvent } from './truma/decoder.js';
 import type { TrumaState } from './truma/state.js';
 
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 
 /**
  * What the worker is allowed to do on the bus.
@@ -156,6 +156,8 @@ export type FromWorker =
       effective?: TrumaCommandInput;
       /** On `planned`: what the policy added, in words. */
       applied?: string[];
+      /** On `cancelled` or `failed`: the newer command that took this one's place, if one did. */
+      replacedBy?: string;
     }
   | { type: 'presence'; busActive: boolean; lastPollTMs: number | null; foreignInetbox: boolean }
   | { type: 'silence'; forMs: number; recovered: boolean }
