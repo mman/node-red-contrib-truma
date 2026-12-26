@@ -827,7 +827,7 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
           // it asked for lives on in that command's intent, which the control
           // view shows as pending, unless the newer one dropped it; its own
           // verdict is not carried over either way. See "Who owns the truth"
-          // in the README for why that is enough.
+          // in docs/PROTOCOL.md for why that is enough.
           const terminal = COMMAND_OVER.includes(m.phase);
           origin.phase = m.phase;
           if (terminal) settle(m.id, m.phase);

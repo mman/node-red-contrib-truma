@@ -257,7 +257,7 @@ export function registerTrumaHomekit(RED: NodeAPI): void {
   );
 
   // The editor fetches the properties JSON and the layout from here, so that
-  // the table in the help, the README and the code cannot drift apart.
+  // the table in the help, docs/INTEGRATIONS.md and the code cannot drift apart.
   RED.httpAdmin.get('/truma-homekit/roles', (_req, res) => {
     res.json(
       HOMEKIT_ROLES.map((role) => ({

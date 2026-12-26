@@ -362,7 +362,7 @@ describe('summarise', () => {
 
 describe('applyEvents refuses damaged buffers', () => {
   it('does not take settings from a buffer that fails its own checksum', () => {
-    // The README calls a failed buffer checksum "the clearest signal that
+    // docs/PROTOCOL.md calls a failed buffer checksum "the clearest signal that
     // either the capture is damaged or the layout is misunderstood". Before
     // this test the state took such a buffer as authoritative and went green.
     const result = replay(parseCapture(fixture('status-buffer-bad-checksum.lin')).events);

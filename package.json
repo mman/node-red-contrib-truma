@@ -1,15 +1,18 @@
 {
   "name": "node-red-contrib-truma",
   "version": "0.14.0",
-  "description": "Node-RED node that observes and controls a Truma Combi heater by speaking LIN bus to the CP Plus control panel, emulating a Truma iNet box. Built for Raspberry Pi.",
+  "description": "Control Truma heating, hot water and air conditioning from Node-RED, Apple Home and Victron GX, by taking the place of a Truma iNet box on the LIN bus. Built for Raspberry Pi.",
   "keywords": [
     "node-red",
     "truma",
     "combi",
+    "aventa",
     "inet",
     "lin",
     "lin-bus",
     "raspberry-pi",
+    "homekit",
+    "victron",
     "caravan",
     "motorhome"
   ],

@@ -16,7 +16,7 @@ import {
 import { parseInput } from '../src/index.js';
 
 const EXAMPLES = join(__dirname, '..', 'examples');
-const README = readFileSync(join(__dirname, '..', 'README.md'), 'utf8');
+const INTEGRATIONS = readFileSync(join(__dirname, '..', 'docs', 'INTEGRATIONS.md'), 'utf8');
 
 interface FlowNode {
   id: string;
@@ -198,12 +198,12 @@ describe('examples/victron.json', () => {
   });
 });
 
-describe('the README', () => {
+describe('the integrations document', () => {
   it('quotes the characteristic properties exactly as the code has them', () => {
     for (const role of HOMEKIT_ROLES) {
       const json = JSON.stringify(CHARACTERISTIC_PROPERTIES[role]);
       if (json === '{}') continue;
-      expect(README, role).toContain(json);
+      expect(INTEGRATIONS, role).toContain(json);
     }
   });
 });

@@ -1444,7 +1444,7 @@ describe('real capture: the bus master reboots', () => {
   it('comes back with the fault gone and the heater lighting normally', () => {
     // The error had already cleared before the reset - about five hours after
     // it was raised, and 35 s before the power was cut - so the reboot is not
-    // what cleared it. See the note in the README.
+    // what cleared it. See the note in docs/PROTOCOL.md.
     expect(result.state.settings.errorCode).toBe(0);
     expect(result.state.display.heatingStatus2).toMatchObject({ label: 'normal' });
   });

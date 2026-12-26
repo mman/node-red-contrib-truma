@@ -59,7 +59,7 @@ export const SWITCH_TYPE = { toggle: 1, temperatureSetpoint: 3, stepped: 4 } as 
 /** `/TemperatureType` on a virtual temperature sensor. */
 export const TEMPERATURE_TYPE = { generic: 2, room: 3, waterHeater: 5 } as const;
 
-/** How to configure the Victron node for each role; shown in the editor and the README. */
+/** How to configure the Victron node for each role; shown in the editor and docs/INTEGRATIONS.md. */
 export interface VictronSpec {
   node: 'virtual-switch' | 'virtual-temperature';
   type?: (typeof SWITCH_TYPE)[keyof typeof SWITCH_TYPE];
