@@ -1,6 +1,6 @@
 {
   "name": "node-red-contrib-truma",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Control Truma heating, hot water and air conditioning from Node-RED, Apple Home and Victron GX, by taking the place of a Truma iNet box on the LIN bus. Built for Raspberry Pi.",
   "keywords": [
     "node-red",

@@ -12,7 +12,7 @@ remotely.
 
 ### In the Apple Home app
 
-<img src="docs/images/apple-home.png" width="700" alt="Apple Home app showing tiles for Truma AC, Truma Heating and Truma Hot Water, each with its current temperature and all switched off, next to a door lock and an Apple TV">
+<img src="https://raw.githubusercontent.com/mman/node-red-contrib-truma/main/docs/images/apple-home.png" width="700" alt="Apple Home app showing tiles for Truma AC, Truma Heating and Truma Hot Water, each with its current temperature and all switched off, next to a door lock and an Apple TV">
 
 Heating, hot water and air conditioning appear as ordinary Home accessories. Each tile shows the
 current temperature; tap it to switch the appliance on or off and to set the temperature or level.
@@ -20,7 +20,7 @@ The door lock and Apple TV in the picture are not part of this package.
 
 ### On a Victron GX display
 
-<img src="docs/images/victron-gui-v2.png" width="700" alt="Victron gui-v2 showing two cards: Truma AC with mode, temperature and fan controls, and Truma Heating with heating, temperature and hot water controls">
+<img src="https://raw.githubusercontent.com/mman/node-red-contrib-truma/main/docs/images/victron-gui-v2.png" width="700" alt="Victron gui-v2 showing two cards: Truma AC with mode, temperature and fan controls, and Truma Heating with heating, temperature and hot water controls">
 
 The same settings on the GX device's switch pane: mode, temperature and fan speed for the air
 conditioner, and heating level, temperature and hot water for the heater. The named buttons need a
@@ -127,7 +127,7 @@ Then restart the Pi. If you run inetbox.py, stop it, because only one program ca
 
 ```sh
 cd ~/.node-red
-npm install github:mman/node-red-contrib-truma
+npm install node-red-contrib-truma
 ```
 
 Before you restart Node-RED, check that the Pi hears the Truma bus. Nothing else may be using the
