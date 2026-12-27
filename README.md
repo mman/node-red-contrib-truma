@@ -6,17 +6,42 @@ and from a Victron GX display.
 The package takes the place of the Truma iNet box. A Raspberry Pi with a small LIN bus adapter
 connects to your Truma system and answers the CP Plus control panel the way an iNet box would, so
 you can read and change the settings from your own flows. Ready-made flows for Apple Home and
-Victron gui-v2 are included. Everything runs locally in your vehicle; there is no cloud service
-or account.
+Victron gui-v2 are included. The package itself runs locally in your vehicle and needs no
+cloud service or account. With internet access, for example over 5G, you can also control it
+remotely.
 
-|                            Apple Home                            |                                   Victron gui-v2                                   |
-| :--------------------------------------------------------------: | :--------------------------------------------------------------------------------: |
-| ![Truma tiles in the Apple Home app](docs/images/apple-home.png) | ![Truma AC and heating controls in Victron gui-v2](docs/images/victron-gui-v2.png) |
+### In the Apple Home app
+
+![Apple Home app showing tiles for Truma AC, Truma Heating and Truma Hot Water, each with its current temperature and all switched off, next to a door lock and an Apple TV](docs/images/apple-home.png)
+
+Heating, hot water and air conditioning appear as ordinary Home accessories. Each tile shows the
+current temperature; tap it to switch the appliance on or off and to set the temperature or level.
+The door lock and Apple TV in the picture are not part of this package.
+
+### On a Victron GX display
+
+![Victron gui-v2 showing two cards: Truma AC with mode, temperature and fan controls, and Truma Heating with heating, temperature and hot water controls](docs/images/victron-gui-v2.png)
+
+The same settings on the GX device's switch pane: mode, temperature and fan speed for the air
+conditioner, and heating level, temperature and hot water for the heater. The named buttons need a
+gui-v2 change that is [still under review](https://github.com/victronenergy/gui-v2/pull/3372);
+until then the buttons are numbered, and each control's name explains the numbers.
 
 _Both screenshots are from the author's motorhome. The included flows create the same Truma
-controls, with slightly different names and grouping. The named buttons on the Victron display
-need a gui-v2 change that is [still under review](https://github.com/victronenergy/gui-v2/pull/3372);
-until then the buttons are numbered, and each control's name explains the numbers._
+controls, with slightly different names and grouping._
+
+### From anywhere
+
+You can also control your Truma while you are away, for example to warm up the vehicle before you
+return. For this the Raspberry Pi needs internet access, for example through a 5G router in the
+vehicle, and so does the device that provides the remote connection:
+
+- **Apple Home** needs a [home hub](https://support.apple.com/en-us/102557), such as an Apple TV or
+  HomePod, in the vehicle.
+- **Victron** needs the GX device connected to the VRM portal with full access. You then use its
+  display through Remote Console.
+
+Without internet access, everything keeps working inside the vehicle.
 
 ## What you can control
 
