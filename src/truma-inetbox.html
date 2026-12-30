@@ -271,8 +271,8 @@
           target, current, active}, <code>energy</code> {source, power}, <code>fault</code> {code,
           active}, <code>bus</code> {live, settingsKnown, txEnabled, …} and <code>pending</code>,
           the command in flight while the CP Plus takes its half-minute to confirm it.
-          <code>active</code> means heating right now, from the one panel status that only ever
-          shows for room heating. Beneath it, the state as the bus carries it:
+          <code>active</code> means heating right now, from the panel-status bit that is set only
+          while the room is being heated. Beneath it, the state as the bus carries it:
           <code>settings</code> (authoritative, from the status buffers), <code>ac</code>,
           <code>display</code> (what the panel shows), <code>unknown</code> and <code>meta</code>,
           which also carries <code>mode</code>, <code>txEnabled</code> and

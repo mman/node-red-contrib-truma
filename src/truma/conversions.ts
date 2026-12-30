@@ -238,37 +238,66 @@ export const VENT_OR_OPERATING_STATE: Readonly<Record<number, string>> = {
 };
 
 /**
- * Frame 0x22 byte 1. inetbox.py's labels for the low values ("standby, ac
- * off/on", "fatal error") do not survive the captures here, so two are
- * replaced by what the bus actually does:
+ * Frame 0x22 byte 1: a state code with one flag mixed into it.
  *
- *  - 0x20 is the resting value in every real capture, including those with
- *    the air conditioner off and the one with no iNet box at all, so whatever
- *    separates it from 0x00 - seen only around a master cold boot - it is not
- *    the air conditioner.
+ * inetbox.py reads the byte as a flat table whose labels for the low values
+ * ("standby, ac off/on", "fatal error") do not survive the captures here. What
+ * the bus does instead:
+ *
  *  - 0x70 is the value whenever the Combi runs without heating the room:
  *    every water-only level, every fan-only vent level, and the fan run-on
  *    after the burner goes out, all with error_code 0. Room heating is 0xf0,
- *    which never once appears in those captures. That makes the pair the one
+ *    which never once appears in those captures. That makes bit 7 the one
  *    clean "is the room being heated" signal in the protocol; operating_status
  *    cannot tell, since it reports 7 for water-only and vent-only too.
+ *  - Bit 0x20 is a flag of its own, not part of the state. Strip it and the
+ *    eight observed values collapse into four states, each seen with the flag
+ *    both set and clear: standby (0x00/0x20), boiler off (0x40/0x60), combi on
+ *    with the room heating off (0x50/0x70) and heating on (0xd0/0xf0).
+ *
+ * What the flag means is not settled, and nothing here depends on knowing.
+ * Every flag-clear sighting in the whole capture set falls in one recording,
+ * real-master-reboot, where the Truma system was powered down and restarted:
+ * the flag went clear at the power cut and had not come back ten minutes
+ * later, with the real iNet box answering frame 0x18 throughout. So it is not
+ * "an iNet box is registered", and - see below - it is not an error either.
+ *
+ * Two labels were wrong before, both of them inetbox.py's reading of a
+ * flag-clear value as a fault:
+ *
+ *  - 0xd0 was "error". It is the flag-clear twin of "heating on", and the
+ *    settings buffers prove it: real-master-reboot ends on 0xd0 with heating
+ *    mode eco, target 23 °C, operating_status "on" and error_code 0. A second
+ *    bus says the same - a CP Plus C4.04.01 with no iNet box ever registered,
+ *    logged in danielfett/inetbox.py#54, reports 0xd0 for a running gas
+ *    burner, 0x50 for the fan run-on after switch-off and 0x00 at rest: our
+ *    0xf0, 0x70 and 0x20 with the flag clear. Reporting that as "error" told
+ *    an owner their heater was broken while it was heating their room.
+ *  - 0x60 was "boiler error (?)". It is the flag-set twin of 0x40 and appears
+ *    in thirteen of the real fixtures, including whole runs with error_code 0
+ *    from first frame to last, so it is an ordinary state.
+ *
+ * The twins carry the same label deliberately: the state is what a consumer
+ * wants, and the flag is still there in `code` for anyone decoding further.
  */
 export const CP_PLUS_DISPLAY_STATUS: Readonly<Record<number, string>> = {
   0x00: 'standby',
-  0x20: 'standby (2)',
+  0x20: 'standby',
   0x40: 'boiler off',
-  0x50: 'boiler on',
-  // Observed while the Combi was faulted with an empty boiler. It sits one
-  // step above 'boiler on' in the same run of values, so 'boiler error' is the
-  // natural reading - but it is a reading, not an attested label.
-  0x60: 'boiler error (?)',
+  0x60: 'boiler off',
+  0x50: 'combi on, room heating off',
   0x70: 'combi on, room heating off',
-  0xd0: 'error',
+  0xd0: 'heating on',
   0xf0: 'heating on',
 };
 
-/** The one code that means the room is being heated; see the table above. */
-export const CP_PLUS_DISPLAY_HEATING_ON = 0xf0;
+/**
+ * Bit 7, set in exactly the two codes that mean the room is being heated
+ * (0xd0 and 0xf0) and in no other value ever seen. Testing the bit rather
+ * than the whole byte is what keeps the reading right when the 0x20 flag is
+ * clear; see the table above.
+ */
+export const CP_PLUS_DISPLAY_ROOM_HEATING = 0x80;
 
 export const HEATING_STATUS: Readonly<Record<number, string>> = {
   0x10: 'boiler eco done',

@@ -53,9 +53,9 @@ never reaches the bus.
      {on, mode, fan, target, current, active}, `energy` {source, power}, `fault` {code, active},
      `bus` {live, settingsKnown, acKnown, txEnabled, inetboxPresent, mode, persistedAgeMs} and
      `pending`, the command in
-     flight. `active` means heating right now: for the room it is the one panel status that only
-     ever shows for room heating (`operating_status` says 7 for water-only and fan-only too), for
-     the boiler it is its status reading "heating" rather than "done". `fault.active` holds while
+     flight. `active` means heating right now: for the room it is the panel-status bit that is
+     set only while the room is being heated (`operating_status` says 7 for water-only and
+     fan-only too), for the boiler it is its status reading "heating" rather than "done". `fault.active` holds while
      the panel says error even as the code alternates with zero. Everything below is what this is
      derived from.
    - `settings`: what the heater is actually set to, from the status buffers. Authoritative.

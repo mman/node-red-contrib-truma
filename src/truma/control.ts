@@ -6,14 +6,17 @@
  * is the right shape for understanding the bus and the wrong one for a
  * thermostat tile, which wants to know three things - is the heating on, what
  * is it set to, is it actually heating right now - and does not want to learn
- * that the answer to the third is frame 0x22 byte 1 being 0xf0.
+ * that the answer to the third is bit 7 of frame 0x22 byte 1.
  *
  * So this is a second view over the same state, flat and in the vocabulary
  * of intent.ts, with the signals chosen from the captures:
  *
  *  - `heating.active` is the panel's "heating on" status and nothing else.
  *    `operating_status` reports 7 for water-only and fan-only vent too, so it
- *    cannot tell whether the room is being heated.
+ *    cannot tell whether the room is being heated. It is read as a bit, not a
+ *    whole byte: the same state arrives as 0xf0 or 0xd0 depending on a second
+ *    flag in that byte, and comparing the byte missed the 0xd0 half - see
+ *    CP_PLUS_DISPLAY_ROOM_HEATING.
  *  - `water.active` is the boiler status reporting "heating" rather than
  *    "done" - 0x11 for eco, 0x31 for hot and for boost.
  *  - `fault.active` holds while the error code is non-zero or the panel's
@@ -35,7 +38,7 @@ import type {
   HeatingModeLabel,
   WaterLabel,
 } from './command.js';
-import { CP_PLUS_DISPLAY_HEATING_ON, type Enumerated } from './conversions.js';
+import { CP_PLUS_DISPLAY_ROOM_HEATING, type Enumerated } from './conversions.js';
 import { AC_MODES, ENERGY_SOURCES, HEATING_MODES, WATER_MODES, type Intent } from './intent.js';
 import type { CommandPhase } from './slave.js';
 import type { TrumaState } from './state.js';
@@ -173,7 +176,7 @@ export function deriveControl(inputs: ControlInputs): TrumaControl {
       active:
         display.cpPlusDisplayStatus === null
           ? null
-          : display.cpPlusDisplayStatus.code === CP_PLUS_DISPLAY_HEATING_ON,
+          : (display.cpPlusDisplayStatus.code & CP_PLUS_DISPLAY_ROOM_HEATING) !== 0,
     },
     water: {
       mode: waterMode,

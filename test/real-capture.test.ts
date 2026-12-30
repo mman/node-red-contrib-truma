@@ -1766,6 +1766,29 @@ describe('real captures: tables that only real data can pin', () => {
     // not "standby, ac on" either.
     expect(statuses('real-idle-inetbox.lin')).toContain(0x20);
     expect(enumerate(CP_PLUS_DISPLAY_STATUS, 0x20).label).not.toContain('ac on');
+    // Bit 0x20 is a flag on top of the state: the same four states arrive
+    // with it set or clear, and bit 7 is what says the room is being heated.
+    // real-master-reboot carries only the flag-clear half, 0xd0 among them,
+    // while its settings buffers report the heater running with error_code 0;
+    // 0xd0 is therefore "heating on", not inetbox.py's "error".
+    expect(statuses('real-master-reboot.lin')).toContain(0xd0);
+    expect(statuses('real-master-reboot.lin')).not.toContain(0xf0);
+    expect(enumerate(CP_PLUS_DISPLAY_STATUS, 0xd0)).toMatchObject({
+      label: 'heating on',
+      known: true,
+    });
+    // Nor is 0x60 "boiler error": it is 0x40 with the flag set, and it turns
+    // up in healthy captures - this one holds no fault at any step.
+    expect(statuses('real-heat-eco-21-then-23.lin')).toContain(0x60);
+    expect(enumerate(CP_PLUS_DISPLAY_STATUS, 0x60)).toMatchObject({
+      label: 'boiler off',
+      known: true,
+    });
+    for (const code of [0x00, 0x20, 0x40, 0x50, 0x60, 0x70, 0xd0, 0xf0]) {
+      const label = enumerate(CP_PLUS_DISPLAY_STATUS, code);
+      expect(label, `0x${code.toString(16)}`).toMatchObject({ known: true });
+      expect((code & 0x80) !== 0, `0x${code.toString(16)}`).toBe(label.label === 'heating on');
+    }
   });
 
   it('knows the fan code the real box uploads for auto mode', () => {

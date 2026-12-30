@@ -64,6 +64,23 @@ describe('deriveControl on the real captures', () => {
     expect(firstActive).toBeGreaterThan(firstOn);
   });
 
+  it('reads the room as heated when the panel reports 0xd0, not only 0xf0', () => {
+    // Frame 0x22 byte 1 carries a flag in bit 0x20 on top of the state, so
+    // "heating on" arrives as 0xf0 or 0xd0. real-master-reboot ends on 0xd0
+    // with the settings buffers reporting eco at 23 °C, operating_status "on"
+    // and error_code 0 - the heater running, nothing wrong. Comparing the
+    // whole byte against 0xf0 called that "error" and not heating.
+    const steps = known('real-master-reboot.lin');
+    const last = steps[steps.length - 1]!;
+    expect(last.state.display.cpPlusDisplayStatus).toMatchObject({
+      code: 0xd0,
+      label: 'heating on',
+    });
+    expect(last.state.settings.operatingStatus?.label).toBe('on');
+    expect(last.control.fault).toEqual({ code: null, active: false });
+    expect(last.control.heating).toMatchObject({ on: true, mode: 'eco', target: 23, active: true });
+  });
+
   it('never reports the room as heated while only the water is', () => {
     const steps = controlSteps('real-water-levels.lin');
     const modes = new Set(known('real-water-levels.lin').map((s) => s.control.water.mode));

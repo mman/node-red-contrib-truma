@@ -241,11 +241,33 @@ has ever been late enough to find out.
   read `00 00` in every capture and the formula was inherited untested.
 
   The `H` is a subsystem letter the panel adds (heating); it is not in the buffer. The fault
-  also produced `heating_status_2` `0x05` "error", listed by inetbox.py but never before seen,
-  and a panel-status byte of `0x60` that nobody has recorded.
+  also produced `heating_status_2` `0x05` "error", listed by inetbox.py but never before seen.
+  The panel-status byte read `0x60` throughout, which looked like a fault code at the time; it
+  is not, and turns up in healthy captures too — see the next item.
 
   Worth knowing for anyone watching for trouble: the fault was signalled **only** through
   `error_code`. `operating_status` never produced inetbox.py's `0x01` "warning".
+
+- **The panel-status byte is a state plus a flag, and two of its values were mislabelled.**
+  Frame `0x22` byte 1 looks like an eight-value enumeration. Bit `0x20` is a flag of its own:
+  strip it and four states remain, each seen with the flag set and clear — standby
+  (`0x00`/`0x20`), boiler off (`0x40`/`0x60`), combi on with the room heating off (`0x50`/`0x70`)
+  and heating on (`0xD0`/`0xF0`). **Bit 7 is the "the room is being heated" signal**, and testing
+  the whole byte against `0xF0` misses half the cases.
+
+  Inherited from inetbox.py and now disproved: `0xD0` is not "error" and `0x60` is not a boiler
+  fault. `real-master-reboot` ends on `0xD0` with its settings buffers reporting eco at 23 °C,
+  `operating_status` "on" and `error_code` 0; `0x60` appears in thirteen of the real fixtures,
+  including whole runs with `error_code` 0 from first frame to last.
+
+  What the flag means is unsettled. Every flag-clear sighting in the whole capture set falls in
+  that one recording, where the flag went clear at the power cut and had not come back ten
+  minutes later with the real iNet box answering `0x18` throughout — so it is not "a box is
+  registered". A second bus, a CP Plus `C4.04.01` with no box ever registered
+  ([danielfett/inetbox.py#54](https://github.com/danielfett/inetbox.py/issues/54)), reports
+  `0xD0` for a running gas burner, `0x50` for the fan run-on after switch-off and `0x00` at
+  rest: our `0xF0`, `0x70` and `0x20` with the flag clear, which is independent confirmation of
+  the pairing and of `0x50`, a value seen exactly once here.
 
 - **The registration handshake, captured.** Triggering `PR SET` makes the CP Plus enumerate
   every slave by identifier and then assign each one a node address with service `0xB0`,
