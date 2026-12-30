@@ -12,6 +12,7 @@
       defaultTargetTempRoom: { value: 18, validate: RED.validators.number() },
       defaultTargetTempAc: { value: 25, validate: RED.validators.number() },
       commandTimeoutS: { value: 120, validate: RED.validators.number() },
+      seedMaxAgeS: { value: 900, validate: RED.validators.number() },
       exclusivity: { value: true },
       emitOnChange: { value: true },
       minIntervalMs: { value: 1000, validate: RED.validators.number() },
@@ -112,6 +113,18 @@
       <span style="margin-left: 8px; color: #888"
         >seconds to wait for the CP Plus to ask for an upload</span
       >
+    </div>
+    <div class="form-row">
+      <label for="node-input-seedMaxAgeS"><i class="fa fa-clock-o"></i> Settings max age</label>
+      <input type="text" id="node-input-seedMaxAgeS" style="width: 60px" />
+      <span style="margin-left: 8px; color: #888">seconds; see below</span>
+      <div style="color: #888; margin-top: 4px">
+        A write merges into the last settings buffer the CP Plus pushed, and this is how old that
+        buffer may be when the display frames cannot confirm it. At rest the panel can go ten
+        minutes or more without pushing, so a short limit refuses changes on a quiet bus for no
+        reason. Whenever frame 0x20 still reports the setpoints the buffer holds, the buffer is
+        taken as current whatever its age and this limit does not apply.
+      </div>
     </div>
     <div class="form-row">
       <label for="node-input-exclusivity" style="width: auto"

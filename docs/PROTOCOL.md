@@ -96,9 +96,11 @@ still produced clean frames, because the next slot is so far away. The real iNet
 answer within the kernel's receive window too, which is why its header and answer always arrive
 in one read.
 
-**How often things are pushed.** The settings buffer (`0x33`) every 57-72 s at rest; within
-about two seconds after a change, then repeatedly two seconds apart while it settles; 2.4 s after
-the master's own boot. The clock (`0x15`) once a minute, on the minute. Air-conditioning and
+**How often things are pushed.** The settings buffer (`0x33`) within about two seconds after a
+change, then repeatedly two seconds apart while it settles, and 2.4 s after the master's own
+boot; at genuine rest it thins out to gaps of ten minutes and more (see
+[Things worth knowing](#things-worth-knowing-found-while-building-this)). The clock (`0x15`)
+once a minute, on the minute. Air-conditioning and
 energy buffers (`0x35`, `0x37`) alongside the settings after a change. A node that joins a bus
 already running therefore waits on the phase of that cycle - 40 s in one capture, 98 s in another
 
@@ -161,13 +163,26 @@ has ever been late enough to find out.
   and on returning it issued no Assign NAD at all — straight to the broadcast enumeration at
   +1.8 s and the heartbeat at +3.5 s. So the slave table survives in non-volatile memory, and
   registration really is a once-ever act rather than something to re-handle after a power cut.
-- **The settings buffer is pushed about every minute at rest, and at once on change.** Across
-  the captures the interval between consecutive `0x33` pushes on an unchanging system is 57-72
-  seconds, clustered around 60-68; when a setting changes, extra pushes follow roughly two
-  seconds apart. A booting master is the exception and volunteers everything immediately - after
-  a power cycle the settings arrived at +2.4 s. So a node joining a bus already in motion waits
-  on the phase of that ~65 second cycle, which is why the measured waits were 39.8 s in one
-  capture and 98 s in another.
+- **The settings buffer is pushed at once on change, and then as rarely as the panel likes.**
+  When something changes, extra `0x33` pushes follow roughly two seconds apart, and the interval
+  between pushes while a panel is in use runs 2-70 s. The "every 57-72 seconds at rest" this
+  project believed for a long time was measured on captures taken minutes after a change, and it
+  does not survive a real rest: in the 30-minute idle recording the gaps reach **632 s and 680
+  s**, and three idle recordings of four to ten minutes contain **no push at all**. On a live
+  installation, two commands sent after hours of quiet found the last push 342 s and 610 s old.
+  Every capture here is 30 minutes or less, so even those are a floor rather than a maximum.
+
+  A booting master is the opposite extreme and volunteers everything immediately - after a power
+  cycle the settings arrived at +2.4 s. A node joining a bus already in motion waits on the phase
+  of whatever cycle it finds: the measured waits were 39.8 s in one capture and 98 s in another,
+  but on a settled bus it can be many minutes.
+
+  Consequence for anything that writes: a write merges into the last push, and the age of that
+  push is a poor measure of whether it still describes the appliance. Silence means nothing
+  changed, not that the picture went bad. See `seedCorroborated` in `src/truma/command.ts` for
+  the test that replaces it - frame `0x20` broadcasts the setpoints several times a second, so a
+  push it still agrees with is current whatever its age.
+
 - **Answering the broadcast enumeration is how a slave presents itself.** That same Read by
   Identifier goes to NAD `0x7F` carrying a supplier and a function id, and whichever device owns
   that function answers _with its own address_. It runs continuously, not just at registration,
@@ -487,8 +502,9 @@ keeps of its own is short:
 Two situations follow from this, and tests pin both down - in `test/slave.test.ts` under "the
 bus is the truth", in `test/adapter-core.test.ts`, and in `test/node.test.ts`.
 
-**The CP Plus pushes its settings between the request and the upload.** It pushes every 57-72 s
-at rest, and asks for the upload a few seconds after the node raises its flag, so this happens.
+**The CP Plus pushes its settings between the request and the upload.** A command puts the bus
+into the state where pushes come every minute or two, and the master asks for the upload a few
+seconds after the node raises its flag, so this happens.
 The push wins in the state at once: output 1 goes out with the pushed values and with `pending`
 still set, and the adapters keep showing the request. The command itself is untouched. Its
 buffers were merged when it was planned, so for every field the request did not mention they

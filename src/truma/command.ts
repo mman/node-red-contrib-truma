@@ -83,6 +83,14 @@ export interface WriteSeed {
   /** Payload of the last clock buffer (cid 0x15) the CP Plus pushed. */
   time?: Uint8Array;
   timeTMs?: number;
+  /**
+   * The two setpoints frame 0x20 broadcasts, and when it last did. Not a
+   * source for a write - the display carries neither the heating mode nor the
+   * electric power - but a way to tell a settings buffer that is merely old
+   * from one that is out of date; see seedCorroborated.
+   */
+  display?: { targetTempRoom: number | null; targetTempWater: number | null };
+  displayTMs?: number;
 }
 
 /** A time of day to write to the CP Plus clock. */
@@ -127,10 +135,27 @@ export interface ValidateOptions {
 export const DEFAULT_TARGET_TEMP_ROOM = 18;
 /** The AC setpoint a cool, hot or auto switch-on gets when nothing names one. */
 export const DEFAULT_TARGET_TEMP_AC = 25;
-/** The CP Plus pushes its settings every 57-72 s at rest; three misses is stale. */
-export const SEED_MAX_AGE_MS = 180_000;
+/**
+ * How old an uncorroborated settings buffer may be and still seed a write.
+ *
+ * This was 180 s, on the understanding that the CP Plus pushes its settings
+ * every 57-72 s at rest. It does not: that cadence holds while something is
+ * changing, and at rest the pushes thin right out. In a 30-minute idle
+ * recording the gaps run to 680 s, and three idle recordings of four to ten
+ * minutes contain no push at all; on a live installation, two HomeKit changes
+ * made after hours of quiet were refused with the buffer 342 s and 610 s old.
+ * The panel was not broken and nothing had changed - the limit was simply
+ * tighter than the silence.
+ *
+ * 900 s covers every gap measured so far, but the number is a backstop, not
+ * the real test: seedCorroborated is what establishes that a buffer is still
+ * current, and no capture is long enough to call any limit the maximum.
+ */
+export const SEED_MAX_AGE_MS = 900_000;
 /** Frame 0x17 is broadcast every few hundred milliseconds. */
 export const AC_SEED_MAX_AGE_MS = 10_000;
+/** Frame 0x20 is broadcast several times a second, like 0x17. */
+export const DISPLAY_MAX_AGE_MS = 10_000;
 export const ROOM_TEMP_MIN = 5;
 export const ROOM_TEMP_MAX = 30;
 export const AC_TEMP_MIN = 16;
@@ -199,6 +224,47 @@ export function seedValues(seed: WriteSeed): WriteValues {
 }
 
 /**
+ * Does the live bus still agree with the seed's setpoints?
+ *
+ * The age limit exists because a write merges into the last settings buffer,
+ * so a buffer that no longer describes the appliance would carry the stale
+ * fields back onto it. Age is a poor proxy for that. What the captures show is
+ * that the CP Plus pushes a buffer within seconds of anything changing - 2 to
+ * 70 s apart while the panel is being used - and then goes quiet for as long
+ * as nothing changes. So silence is evidence of a settled appliance, not of a
+ * lost one, and a buffer's age on its own says nothing about whether it is
+ * right.
+ *
+ * Frame 0x20, meanwhile, broadcasts the room and water setpoints several
+ * times a second whatever else happens. If those still match the buffer, the
+ * buffer is current regardless of how long ago it arrived, and a write may
+ * safely merge into it. That is a test of the thing actually in question,
+ * which no timeout can be.
+ *
+ * What it cannot cover: the heating mode and the electric power level are not
+ * in any display frame, so a panel-side change to those with every one of its
+ * pushes missed would still be overwritten. Each change pushes repeatedly, so
+ * missing all of them takes a silent bus rather than a dropped frame - and an
+ * uncorroborated buffer still has to pass the age limit.
+ */
+export function seedCorroborated(
+  seed: WriteSeed,
+  now: number | undefined,
+  maxAgeMs: number = DISPLAY_MAX_AGE_MS,
+): boolean {
+  if (seed.status.length === 0 || !seed.display || seed.displayTMs === undefined) return false;
+  // A display reading as old as the buffer corroborates nothing.
+  if (now === undefined || now - seed.displayTMs > maxAgeMs) return false;
+  const values = seedValues(seed);
+  const same = (a: number | null, b: number | null) =>
+    a === null || b === null ? a === b : Math.abs(a - b) < 0.05;
+  return (
+    same(seed.display.targetTempRoom, tempFromCode(values.target_temp_room)) &&
+    same(seed.display.targetTempWater, tempFromCode(values.target_temp_water))
+  );
+}
+
+/**
  * The box uploads a zero setpoint for off and for vent - a vent command sent
  * while frame 0x17 still showed 22 °C went up as `04 00 71 01 00 00 …`. Only
  * the temperature-controlled modes carry one.
@@ -259,10 +325,11 @@ export function validateCommand(
     errors.push('no settings buffer from the CP Plus yet; a write needs one to merge into');
   } else if (
     now !== undefined &&
-    now - seed.statusTMs > (options.seedMaxAgeMs ?? SEED_MAX_AGE_MS)
+    now - seed.statusTMs > (options.seedMaxAgeMs ?? SEED_MAX_AGE_MS) &&
+    !seedCorroborated(seed, now)
   ) {
     errors.push(
-      `the last settings buffer is ${((now - seed.statusTMs) / 1000).toFixed(0)}s old; refusing to write on top of stale values`,
+      `the last settings buffer is ${((now - seed.statusTMs) / 1000).toFixed(0)}s old and frame 0x20 does not confirm its setpoints; refusing to write on top of stale values`,
     );
   }
   if (touches.ac && seed) {

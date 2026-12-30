@@ -157,8 +157,10 @@ export const COMMAND_TIMEOUT_MS = 120_000;
 /**
  * After the last upload, how long to wait for the acknowledgements and the
  * settings push that carries the values. The CP Plus pushes promptly when
- * something changed, but a write that changed nothing is followed only by its
- * ordinary push, 57-72 s later - so the window spans a full cycle.
+ * something changed, and a write that changed nothing is confirmed by its last
+ * acknowledgement instead - which is as well, since at rest the next ordinary
+ * push can be ten minutes away. The window spans the slowest confirming push
+ * measured, around a minute.
  */
 export const ACK_TIMEOUT_MS = 90_000;
 export const BUS_QUIET_MS = 20_000;
@@ -429,6 +431,24 @@ export class TrumaSlave {
             };
             out.push(...this.onClockPush(e.buffer.payload, tMs));
           }
+          break;
+
+        // Frame 0x20's setpoints, kept beside the seed so that a settings
+        // buffer older than the age limit can still be shown to be current;
+        // see seedCorroborated. The other display frames carry nothing a
+        // write merges into.
+        case 'display':
+          if (e.id !== LIN_ID.DISPLAY_0) break;
+          this.seed = {
+            ...this.seed,
+            status: this.seed?.status ?? new Uint8Array(0),
+            statusTMs: this.seed?.statusTMs ?? Number.NEGATIVE_INFINITY,
+            display: {
+              targetTempRoom: e.fields.targetTempRoom ?? null,
+              targetTempWater: e.fields.targetTempWater ?? null,
+            },
+            displayTMs: tMs,
+          };
           break;
 
         case 'ac':

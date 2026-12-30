@@ -6,10 +6,12 @@ import {
   AC_FAN_AUTO,
   CLOCK_CONFIRM_TOLERANCE_MS,
   DEFAULT_TARGET_TEMP_ROOM,
+  SEED_MAX_AGE_MS,
   clockMatches,
   clockUpload,
   describeValues,
   planUploads,
+  seedCorroborated,
   seedValues,
   uploadBuffer,
   validateCommand,
@@ -269,10 +271,42 @@ describe('validateCommand', () => {
   });
 
   it('refuses a stale seed', () => {
-    expect(errorsOf({ heatingMode: 'eco' }, seed, 1000 + 180_001)).toEqual([
+    expect(errorsOf({ heatingMode: 'eco' }, seed, 1000 + SEED_MAX_AGE_MS + 1)).toEqual([
       expect.stringContaining('stale'),
     ]);
-    expect(errorsOf({ heatingMode: 'eco' }, seed, 1000 + 179_000)).toEqual([]);
+    expect(errorsOf({ heatingMode: 'eco' }, seed, 1000 + SEED_MAX_AGE_MS - 1000)).toEqual([]);
+  });
+
+  it('accepts a seed of any age while the display still confirms its setpoints', () => {
+    // The seed is a panel at rest: heating and water both off. Frame 0x20
+    // says the same, so nothing has changed since and the age is irrelevant -
+    // a quiet bus is exactly when the pushes stop.
+    const hour = 1000 + 3_600_000;
+    const confirmed: WriteSeed = {
+      ...seed,
+      display: { targetTempRoom: null, targetTempWater: null },
+      displayTMs: hour - 500,
+    };
+    expect(seedCorroborated(confirmed, hour)).toBe(true);
+    expect(errorsOf({ heatingMode: 'eco' }, confirmed, hour)).toEqual([]);
+
+    // Contradicted: the panel is holding 21 °C that the buffer knows nothing
+    // about, so the buffer really is out of date and the write is refused.
+    const contradicted: WriteSeed = {
+      ...confirmed,
+      display: { targetTempRoom: 21, targetTempWater: null },
+    };
+    expect(seedCorroborated(contradicted, hour)).toBe(false);
+    expect(errorsOf({ heatingMode: 'eco' }, contradicted, hour)).toEqual([
+      expect.stringContaining('frame 0x20 does not confirm'),
+    ]);
+
+    // A display reading as old as the buffer corroborates nothing, and a
+    // buffer with no display beside it falls back on its age alone.
+    expect(seedCorroborated({ ...confirmed, displayTMs: 1000 }, hour)).toBe(false);
+    expect(seedCorroborated(seed, hour)).toBe(false);
+    // Nor does corroboration conjure a seed out of nothing.
+    expect(seedCorroborated({ ...confirmed, status: new Uint8Array(0) }, hour)).toBe(false);
   });
 
   it('refuses an AC write without a recent AC frame', () => {

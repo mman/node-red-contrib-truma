@@ -13,7 +13,15 @@ import {
   IDENTIFIER_PAGE_ANSWERS,
   UPLOAD_FIRST_FRAME,
 } from '../src/truma/slave-duties.js';
-import { statusBuffer, statusPayload, timePayload, transferFrames, wireFrame } from './session.js';
+import { packTempPair } from '../src/truma/display.js';
+import {
+  displayFrames,
+  statusBuffer,
+  statusPayload,
+  timePayload,
+  transferFrames,
+  wireFrame,
+} from './session.js';
 import { toHex } from './helpers.js';
 
 /** A slave fed through the real framer and decoder, so events have the real shape. */
@@ -318,6 +326,40 @@ describe('TrumaSlave command lifecycle', () => {
     const r = h.queue('a', WANT, 0);
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.errors[0]).toContain('no settings buffer');
+  });
+
+  it('still writes after a long quiet spell, because frame 0x20 confirms the old push', () => {
+    // The CP Plus can go ten minutes or more without pushing its settings
+    // while nothing changes, so the age limit alone refuses changes on a
+    // quiet bus. The display frames never stop: as long as 0x20 reports the
+    // setpoints the last push carried, that push is still the truth.
+    const h = harness();
+    h.seed(0);
+    const hour = 3_600_000;
+    expect(h.queue('late', WANT, hour).ok).toBe(false);
+    h.feed(displayFrames(), hour + 1000);
+    expect(h.slave.currentSeed?.display).toEqual({ targetTempRoom: 21.5, targetTempWater: 60 });
+    expect(h.queue('confirmed', WANT, hour + 2000).ok).toBe(true);
+  });
+
+  it('refuses after a long quiet spell when the display contradicts the last push', () => {
+    const h = harness();
+    // The panel is holding 23 °C; the push this seed came from said 21.5.
+    h.seed(0);
+    h.feed(
+      wireFrame(LIN_ID.DISPLAY_0, [
+        ...packTempPair(tempToCode(23), tempToCode(60)),
+        0xfa,
+        0x09,
+        0xb1,
+        0x00,
+        0x00,
+      ]),
+      3_600_000,
+    );
+    const r = h.queue('contradicted', WANT, 3_600_500);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.errors[0]).toContain('frame 0x20 does not confirm');
   });
 
   it('raises the flag once a command is planned, and lowers it after the last upload', () => {

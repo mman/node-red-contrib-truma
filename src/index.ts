@@ -110,6 +110,8 @@ export interface TrumaNodeDef extends NodeDef {
   watchdogIntervalMs?: string | number;
   silenceWarnMs?: string | number;
   listenMs?: string | number;
+  /** The editor's field, in seconds; seedMaxAgeMs below overrides it. */
+  seedMaxAgeS?: string | number;
   seedMaxAgeMs?: string | number;
   uploadSequence?: string;
 }
@@ -196,7 +198,10 @@ export function readSettings(def: TrumaNodeDef): TrumaSettings {
     watchdogIntervalMs: Math.max(1, num(def.watchdogIntervalMs, WATCHDOG_INTERVAL_MS)),
     silenceWarnMs: Math.max(1, num(def.silenceWarnMs, SILENCE_WARN_MS)),
     listenMs: Math.max(1, num(def.listenMs, GUARD_LISTEN_MS)),
-    seedMaxAgeMs: Math.max(1, num(def.seedMaxAgeMs, SEED_MAX_AGE_MS)),
+    seedMaxAgeMs: Math.max(
+      1,
+      num(def.seedMaxAgeMs, num(def.seedMaxAgeS, SEED_MAX_AGE_MS / 1000) * 1000),
+    ),
     uploadSequence: def.uploadSequence === 'minimal' ? 'minimal' : 'full',
   };
 }
@@ -850,10 +855,17 @@ export function registerTrumaInetbox(RED: NodeAPI): void {
           });
           // The paper trail: what was asked and what is being written, once;
           // how it ended, once. Failures are warnings, and said as such - a
-          // failure a held command took over from names that command.
+          // failure a held command took over from names that command. A
+          // command refused before it was ever planned has had no line of its
+          // own yet, so the failure carries who asked and for what; otherwise
+          // the trail shows a rejection with no way to tell which tile moved.
           if (m.phase === 'failed' || m.phase === 'rejected-by-panel') {
             node.warn(
-              `command ${m.id} ${m.phase}: ${m.detail}` +
+              `command ${m.id} ${m.phase}` +
+                (origin.announced
+                  ? ''
+                  : ` (${sourceOf(origin.msg, nameOf)}: ${describeIntent(origin.requested)})`) +
+                `: ${m.detail}` +
                 (m.replacedBy !== undefined ? `; ${m.replacedBy} took its place` : ''),
             );
           } else if (m.phase === 'planned' && !origin.announced) {
