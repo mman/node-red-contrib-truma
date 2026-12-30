@@ -163,14 +163,23 @@ has ever been late enough to find out.
   and on returning it issued no Assign NAD at all — straight to the broadcast enumeration at
   +1.8 s and the heartbeat at +3.5 s. So the slave table survives in non-volatile memory, and
   registration really is a once-ever act rather than something to re-handle after a power cut.
-- **The settings buffer is pushed at once on change, and then as rarely as the panel likes.**
-  When something changes, extra `0x33` pushes follow roughly two seconds apart, and the interval
-  between pushes while a panel is in use runs 2-70 s. The "every 57-72 seconds at rest" this
-  project believed for a long time was measured on captures taken minutes after a change, and it
-  does not survive a real rest: in the 30-minute idle recording the gaps reach **632 s and 680
-  s**, and three idle recordings of four to ten minutes contain **no push at all**. On a live
-  installation, two commands sent after hours of quiet found the last push 342 s and 610 s old.
-  Every capture here is 30 minutes or less, so even those are a floor rather than a maximum.
+- **The settings buffer is pushed at once on change, about every minute at rest, and sometimes
+  not for eleven minutes.** When something changes, extra `0x33` pushes follow roughly two
+  seconds apart; a write of ours is confirmed by a push 3 to 94 s later, median 18 s. At rest the
+  old "every 57-72 seconds" holds most of the time but is not a guarantee: the gaps in the
+  30-minute idle recording are 52, 632, 55, 2, 4, 2, **680**, 60, 60 and 149 seconds, and three
+  idle recordings of four to ten minutes fall entirely inside one of those holes - which is how
+  this project came to believe the pushes stop at rest, from captures too short to see them
+  resume.
+
+  Nine days of journal from a live installation measure the other side of it. The intervals
+  between _changes_ there reach 52 hours, so long settled runs are the normal way the system is
+  used; across them, 42 of 44 commands found a settings buffer younger than 180 s, which means
+  pushes carrying nothing new keep arriving throughout - one command 37 hours into a run with no
+  changes was accepted on a buffer less than three minutes old. The two that were refused found
+  it 342 s and 610 s old, matching the holes above. So the holes are real, occasional, and not
+  something a timeout can be tuned around: every recording is 30 minutes or less, and the journal
+  only sees the pushes that carried a change.
 
   A booting master is the opposite extreme and volunteers everything immediately - after a power
   cycle the settings arrived at +2.4 s. A node joining a bus already in motion waits on the phase

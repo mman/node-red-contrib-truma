@@ -139,17 +139,18 @@ export const DEFAULT_TARGET_TEMP_AC = 25;
  * How old an uncorroborated settings buffer may be and still seed a write.
  *
  * This was 180 s, on the understanding that the CP Plus pushes its settings
- * every 57-72 s at rest. It does not: that cadence holds while something is
- * changing, and at rest the pushes thin right out. In a 30-minute idle
- * recording the gaps run to 680 s, and three idle recordings of four to ten
- * minutes contain no push at all; on a live installation, two HomeKit changes
- * made after hours of quiet were refused with the buffer 342 s and 610 s old.
- * The panel was not broken and nothing had changed - the limit was simply
- * tighter than the silence.
+ * every 57-72 s at rest. Mostly it does - but not reliably. The gaps in a
+ * 30-minute idle recording are 52, 632, 55, 2, 4, 2, 680, 60, 60 and 149
+ * seconds: about a minute as a rule, with occasional holes of ten minutes or
+ * more, and three idle recordings of four to ten minutes fall entirely inside
+ * such a hole. Nine days of journal from a live installation put numbers on
+ * how often that bites: of 44 commands, 42 found a buffer younger than 180 s
+ * and two were refused with it 342 s and 610 s old. The panel was not broken
+ * and nothing had changed - the limit was simply tighter than the hole.
  *
  * 900 s covers every gap measured so far, but the number is a backstop, not
  * the real test: seedCorroborated is what establishes that a buffer is still
- * current, and no capture is long enough to call any limit the maximum.
+ * current, and no recording is long enough to call any limit the maximum.
  */
 export const SEED_MAX_AGE_MS = 900_000;
 /** Frame 0x17 is broadcast every few hundred milliseconds. */
@@ -228,12 +229,18 @@ export function seedValues(seed: WriteSeed): WriteValues {
  *
  * The age limit exists because a write merges into the last settings buffer,
  * so a buffer that no longer describes the appliance would carry the stale
- * fields back onto it. Age is a poor proxy for that. What the captures show is
- * that the CP Plus pushes a buffer within seconds of anything changing - 2 to
- * 70 s apart while the panel is being used - and then goes quiet for as long
- * as nothing changes. So silence is evidence of a settled appliance, not of a
- * lost one, and a buffer's age on its own says nothing about whether it is
- * right.
+ * fields back onto it. Age is a poor proxy for that. The CP Plus pushes within
+ * seconds of anything changing - a write of ours is confirmed by a push 3 to
+ * 94 s later, median 18 - and keeps pushing at about a minute once everything
+ * is settled, but with holes that reach eleven minutes for no visible reason.
+ * Nothing distinguishes a hole from a settled appliance except its length, and
+ * a long run with no changes at all is the normal way these systems are used:
+ * on the live installation the longest run with no change was 52 hours, and a
+ * command 37 hours into one was accepted because a push with nothing in it had
+ * arrived within the previous three minutes.
+ *
+ * So a buffer's age says something about the panel's mood and nothing about
+ * whether the buffer is right.
  *
  * Frame 0x20, meanwhile, broadcasts the room and water setpoints several
  * times a second whatever else happens. If those still match the buffer, the

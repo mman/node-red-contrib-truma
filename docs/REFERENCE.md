@@ -192,9 +192,11 @@ write is a whole buffer, not a delta - so a command sent before any settings hav
 refused.
 
 **How old that push may be** is the one setting worth understanding. The CP Plus pushes within
-seconds of anything changing and then goes quiet: at rest it can be ten minutes or more between
-pushes. So age alone is a poor test of whether the push still describes the appliance, and a short
-limit refuses perfectly good changes on a quiet bus. What settles it instead is frame `0x20`,
+seconds of anything changing, and about every minute once everything is settled - but not
+dependably: it has been seen to go eleven minutes without pushing, for no visible reason and with
+nothing wrong. So age alone is a poor test of whether the push still describes the appliance, and
+a short limit refuses perfectly good changes whenever one of those gaps happens to fall under
+them. What settles it instead is frame `0x20`,
 broadcast several times a second: when the setpoints it reports still match the push, the push is
 current whatever its age, and the write goes ahead. **Settings max age** applies only when the
 display cannot confirm it - a bus where the Combi has stopped broadcasting, or a panel holding
